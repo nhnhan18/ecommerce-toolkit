@@ -1,30 +1,50 @@
 import streamlit as st
 import pandas as pd
 import io
+import re
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+
+from modules.staging_scraper import get_staging_price
+
 
 st.set_page_config(
-    page_title="Verify Price - Staging",
-    page_icon="💰",
+    page_title="Verify Price Staging",
+    page_icon="🛍️",
     layout="wide"
 )
 
-st.title("💰 Verify Price - Staging")
-st.caption("Compare Price File with Staging website prices.")
+st.title("Verify Price - Staging")
+st.caption("Upload price file, enter SKUs and run price verification.")
 
-st.divider()
 
 # ==========================================
-# 01. UPLOAD PRICE FILE
+# 01. INPUT
 # ==========================================
-
-st.subheader("01. Upload Price File")
 
 price_file = st.file_uploader(
     "Upload Price File",
     type=["xlsx", "xls", "txt"]
 )
 
-required_columns = [
+sku_input = st.text_area(
+    "Enter Staging SKUs",
+    height=180,
+    placeholder="Paste SKUs here, one SKU per line."
+)
+
+site_date = st.text_input(
+    "Site Date",
+    value="202611180909"
+)
+
+
+# ==========================================
+# 02. HELPER FUNCTIONS
+# ==========================================
+
+REQUIRED_COLUMNS = [
     "Article",
     "Price",
     "Price_from_date",
@@ -34,174 +54,458 @@ required_columns = [
     "Special_to_date"
 ]
 
-price_df = None
 
-if price_file is not None:
+def load_price_file(file):
 
-    try:
-        file_name = price_file.name.lower()
+    if file.name.endswith((".xlsx", ".xls")):
+        df = pd.read_excel(file)
 
-        if file_name.endswith((".xlsx", ".xls")):
-            price_df = pd.read_excel(price_file)
+    else:
+        df = pd.read_csv(
+            file,
+            sep=None,
+            engine="python"
+        )
 
-        elif file_name.endswith(".txt"):
-            price_df = pd.read_csv(
-                price_file,
-                sep=None,
-                engine="python"
-            )
+    df.columns = df.columns.astype(str).str.strip()
 
-        # Kiểm tra tên cột
-        price_df.columns = price_df.columns.astype(str).str.strip()
+    missing_columns = [
+        col for col in REQUIRED_COLUMNS
+        if col not in df.columns
+    ]
 
-        missing_columns = [
-            col for col in required_columns
-            if col not in price_df.columns
-        ]
+    if missing_columns:
+        raise ValueError(
+            "Missing columns: " + ", ".join(missing_columns)
+        )
 
-        if missing_columns:
-            st.error(
-                f"Missing required columns: {', '.join(missing_columns)}"
-            )
-            price_df = None
+    df["Article"] = (
+        df["Article"]
+        .astype(str)
+        .str.strip()
+    )
+
+    for col in ["Price", "Special_price"]:
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
+
+    return df
+
+
+def parse_sku_list(text):
+
+    skus = re.split(r"[\n,;]+", text)
+
+    return list(dict.fromkeys(
+        sku.strip()
+        for sku in skus
+        if sku.strip()
+    ))
+
+
+def verify_prices(df):
+
+    results = []
+
+    for _, row in df.iterrows():
+
+        sku = row["SKU"]
+        expected = row["Expected Price"]
+        actual = row["Staging Current Price"]
+        retrieval_error = row["Retrieval Error"]
+        mapping_status = row["Mapping Status"]
+
+        if mapping_status != "Mapped":
+
+            status = "🟠 ERROR"
+            difference = None
+            note = "Style code not found in price file."
+
+        elif retrieval_error:
+
+            status = "🟠 ERROR"
+            difference = None
+            note = retrieval_error
+
+        elif pd.isna(actual):
+
+            status = "🟠 ERROR"
+            difference = None
+            note = "Staging current price not found."
+
+        elif pd.isna(expected):
+
+            status = "🟠 ERROR"
+            difference = None
+            note = "Reference price not found."
 
         else:
-            price_df["Article"] = (
-                price_df["Article"].astype(str).str.strip()
-            )
 
-            st.success("Price File uploaded successfully!")
+            difference = actual - expected
 
-            st.write(f"Total Articles: {len(price_df)}")
+            if difference == 0:
 
-            with st.expander("Preview Price File"):
-                st.dataframe(price_df.head(10), use_container_width=True)
+                status = "🟢 PASS"
+                note = "Price matched."
 
-    except Exception as e:
-        st.error(f"Unable to read file: {e}")
+            else:
 
+                status = "🔴 FAIL"
+                note = (
+                    f"Expected: {expected:,.0f} / "
+                    f"Actual: {actual:,.0f}"
+                )
 
-st.divider()
+        results.append({
+            "SKU": sku,
+            "Style Code": row["Style Code"],
+            "Input Full Price": row["Price"],
+            "Input Special Price": row["Special_price"],
+            "Staging Full Price": row["Staging Full Price"],
+            "Staging Current Price": actual,
+            "Price Difference": difference,
+            "Verification Status": status,
+            "Note / Detail": note
+        })
 
-# ==========================================
-# 02. INPUT SKU LIST
-# ==========================================
+    return pd.DataFrame(results)
 
-st.subheader("02. Input SKU List")
-
-sku_input = st.text_area(
-    "Paste SKU list",
-    placeholder=(
-        "CK1-60051112_AP.BLK-VN\n"
-        "CK1-60190390_BEIGE-VN\n"
-        "CK1-60580357_AP.NAT-VN"
-    ),
-    height=180
-)
-
-st.caption("Enter one SKU per line.")
 
 # ==========================================
-# 03. SKU MAPPING
+# 03. RUN VERIFICATION
 # ==========================================
 
-if st.button("🔍 Map SKUs", type="primary"):
+if st.button(
+    "🚀 RUN VERIFICATION",
+    type="primary",
+    use_container_width=True
+):
 
-    if price_df is None:
-        st.error("Please upload a valid Price File.")
+    if price_file is None:
+        st.error("Please upload a Price File.")
 
     elif not sku_input.strip():
         st.error("Please enter at least one SKU.")
 
+    elif not site_date.strip():
+        st.error("Please enter Site Date.")
+
     else:
 
-        # Chuẩn hóa SKU input
-        sku_list = [
-            sku.strip()
-            for sku in sku_input.replace(",", "\n")
-            .replace(";", "\n")
-            .splitlines()
-            if sku.strip()
-        ]
+        try:
 
-        # Loại bỏ SKU trùng, giữ nguyên thứ tự
-        sku_list = list(dict.fromkeys(sku_list))
+            username = st.secrets["STAGING_USERNAME"]
+            password = st.secrets["STAGING_PASSWORD"]
 
-        # Tạo bảng SKU
-        sku_mapping = pd.DataFrame({
-            "SKU": sku_list
-        })
+            progress = st.progress(0)
+            status_text = st.empty()
 
-        # Tách Style Code trước dấu _
-        sku_mapping["Style Code"] = (
-            sku_mapping["SKU"].str.split("_").str[0]
-        )
+            # 1. Load Price File
+            status_text.write("1/5 - Loading Price File...")
 
-        # Kiểm tra Article trùng
-        duplicates = price_df[
-            price_df["Article"].duplicated(keep=False)
-        ]
+            price_df = load_price_file(price_file)
 
-        if not duplicates.empty:
+            progress.progress(10)
 
-            st.error(
-                "Duplicate Article found in Price File. "
-                "Please check the source file."
+            # 2. SKU Mapping
+            status_text.write("2/5 - Mapping SKUs...")
+
+            sku_list = parse_sku_list(sku_input)
+
+            sku_mapping = pd.DataFrame({
+                "SKU": sku_list
+            })
+
+            sku_mapping["Style Code"] = (
+                sku_mapping["SKU"]
+                .str.split("_")
+                .str[0]
             )
 
-            st.dataframe(duplicates, use_container_width=True)
+            duplicate_articles = price_df[
+                price_df["Article"].duplicated(keep=False)
+            ]["Article"].unique()
 
-        else:
+            price_df = price_df.drop_duplicates(
+                subset="Article",
+                keep="first"
+            )
 
-            # Mapping Style Code với Article
-            sku_mapping = sku_mapping.merge(
+            merged_df = sku_mapping.merge(
                 price_df,
                 left_on="Style Code",
                 right_on="Article",
-                how="left",
-                validate="many_to_one"
+                how="left"
             )
 
-            # Mapping Status
-            sku_mapping["Mapping Status"] = (
-                sku_mapping["Article"]
-                .notna()
-                .map({
-                    True: "Mapped",
-                    False: "Not Found"
-                })
+            merged_df["Mapping Status"] = merged_df[
+                "Article"
+            ].notna().map({
+                True: "Mapped",
+                False: "Not Found"
+            })
+
+            merged_df["Expected Price"] = (
+                merged_df["Special_price"]
+                .combine_first(merged_df["Price"])
             )
 
-            # Dashboard
-            total_sku = len(sku_mapping)
+            progress.progress(20)
 
-            mapped_count = (
-                sku_mapping["Mapping Status"] == "Mapped"
+            # 3. Staging Scraper
+            status_text.write(
+                f"3/5 - Scraping Staging Prices "
+                f"({len(sku_list)} SKUs)..."
+            )
+
+            scraper_results = []
+
+            with ThreadPoolExecutor(max_workers=10) as executor:
+
+                futures = {
+                    executor.submit(
+                        get_staging_price,
+                        sku,
+                        site_date,
+                        username,
+                        password
+                    ): sku
+                    for sku in sku_list
+                }
+
+                for i, future in enumerate(as_completed(futures)):
+
+                    try:
+                        scraper_results.append(future.result())
+
+                    except Exception as e:
+                        scraper_results.append({
+                            "SKU": futures[future],
+                            "Staging Full Price": None,
+                            "Staging Current Price": None,
+                            "Discount (%)": None,
+                            "Retrieval Error": str(e)
+                        })
+
+                    progress.progress(
+                        20 + int(55 * (i + 1) / len(sku_list))
+                    )
+
+            staging_df = pd.DataFrame(scraper_results)
+
+            # 4. Merge Scraping Results
+            status_text.write("4/5 - Verifying Prices...")
+
+            final_df = merged_df.merge(
+                staging_df,
+                on="SKU",
+                how="left"
+            )
+
+            final_df["Retrieval Error"] = (
+                final_df["Retrieval Error"].fillna("")
+            )
+
+            result_df = verify_prices(final_df)
+
+            progress.progress(90)
+
+            # 5. Dashboard
+            status_text.write("5/5 - Preparing Dashboard...")
+
+            total_sku = len(result_df)
+
+            mapped = (
+                final_df["Mapping Status"] == "Mapped"
             ).sum()
 
-            not_found_count = (
-                sku_mapping["Mapping Status"] == "Not Found"
+            retrieval_errors = (
+                final_df["Retrieval Error"] != ""
             ).sum()
 
-            col1, col2, col3 = st.columns(3)
+            passed = (
+                result_df["Verification Status"] == "🟢 PASS"
+            ).sum()
 
-            col1.metric("Total SKU", total_sku)
-            col2.metric("Successfully Mapped", mapped_count)
-            col3.metric("Not Found", not_found_count)
+            failed = (
+                result_df["Verification Status"] == "🔴 FAIL"
+            ).sum()
 
-            st.divider()
+            errors = (
+                result_df["Verification Status"] == "🟠 ERROR"
+            ).sum()
 
-            st.subheader("SKU Mapping Results")
+            progress.progress(100)
+            status_text.success("Verification completed!")
 
-            st.dataframe(
-                sku_mapping,
-                use_container_width=True,
-                hide_index=True
+            # Save results
+            st.session_state["verification_result"] = result_df
+            st.session_state["final_df"] = final_df
+
+            st.session_state["summary"] = {
+                "Total SKU": total_sku,
+                "Successfully Mapped": mapped,
+                "Price Mismatch": failed,
+                "Retrieval Errors": retrieval_errors,
+                "PASS": passed,
+                "ERROR": errors
+            }
+
+            st.session_state["duplicate_articles"] = list(
+                duplicate_articles
             )
 
-            # Lưu dữ liệu cho các bước tiếp theo
-            st.session_state["price_df"] = price_df
-            st.session_state["sku_mapping"] = sku_mapping
-            st.session_state["sku_list"] = sku_list
+        except Exception as e:
 
-            st.success("SKU Mapping completed successfully!")
+            st.error(f"Verification failed: {str(e)}")
+
+
+# ==========================================
+# 04. DASHBOARD
+# ==========================================
+
+if "verification_result" in st.session_state:
+
+    result_df = st.session_state["verification_result"]
+    summary = st.session_state["summary"]
+    final_df = st.session_state["final_df"]
+
+    st.divider()
+    st.header("Verification Dashboard")
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric(
+        "Total SKU",
+        summary["Total SKU"]
+    )
+
+    col2.metric(
+        "Successfully Mapped",
+        f'{summary["Successfully Mapped"]}/{summary["Total SKU"]}'
+    )
+
+    col3.metric(
+        "Price Mismatch",
+        summary["Price Mismatch"]
+    )
+
+    col4.metric(
+        "Retrieval Errors",
+        summary["Retrieval Errors"]
+    )
+
+    st.subheader("Verification Results")
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("PASS", summary["PASS"])
+    col2.metric("FAIL", summary["Price Mismatch"])
+    col3.metric("ERROR", summary["ERROR"])
+
+    st.dataframe(
+        result_df,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    # Mismatch list
+    mismatch_df = result_df[
+        result_df["Verification Status"] == "🔴 FAIL"
+    ]
+
+    if not mismatch_df.empty:
+
+        st.subheader("Price Mismatch")
+
+        st.dataframe(
+            mismatch_df,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    # Retrieval errors
+    error_df = final_df[
+        final_df["Retrieval Error"] != ""
+    ]
+
+    if not error_df.empty:
+
+        st.subheader("Retrieval Errors")
+
+        st.dataframe(
+            error_df[[
+                "SKU",
+                "Retrieval Error"
+            ]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+    # Mapping errors
+    mapping_error_df = final_df[
+        final_df["Mapping Status"] != "Mapped"
+    ]
+
+    if not mapping_error_df.empty:
+
+        st.subheader("SKU Mapping Errors")
+
+        st.dataframe(
+            mapping_error_df[[
+                "SKU",
+                "Style Code"
+            ]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+    # Duplicate Articles
+    duplicate_articles = st.session_state.get(
+        "duplicate_articles",
+        []
+    )
+
+    if duplicate_articles:
+
+        st.warning(
+            "Duplicate Articles found: "
+            + ", ".join(duplicate_articles)
+        )
+
+    # ==========================================
+    # 05. OPTIONAL EXCEL EXPORT
+    # ==========================================
+
+    st.divider()
+    st.subheader("Export Results")
+
+    output = io.BytesIO()
+
+    with pd.ExcelWriter(
+        output,
+        engine="openpyxl"
+    ) as writer:
+
+        result_df.to_excel(
+            writer,
+            sheet_name="SKU Details",
+            index=False
+        )
+
+    file_name = (
+        f"Pricing_Stag_{datetime.now().strftime('%d%m%y')}.xlsx"
+    )
+
+    st.download_button(
+        label="⬇️ Download Excel",
+        data=output.getvalue(),
+        file_name=file_name,
+        mime=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        use_container_width=True
+    )
