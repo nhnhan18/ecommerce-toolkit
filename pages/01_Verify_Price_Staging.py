@@ -16,7 +16,7 @@ st.set_page_config(
 )
 
 st.title("Verify Price - Staging")
-st.caption("Upload price file, enter SKUs and run price verification.")
+st.caption("Price verification and Staging price scraping tool.")
 
 
 # ==========================================
@@ -24,7 +24,7 @@ st.caption("Upload price file, enter SKUs and run price verification.")
 # ==========================================
 
 price_file = st.file_uploader(
-    "Upload Price File",
+    "Upload Price File (Optional)",
     type=["xlsx", "xls", "txt"]
 )
 
@@ -41,7 +41,7 @@ site_date = st.text_input(
 
 
 # ==========================================
-# 02. HELPER FUNCTIONS
+# 02. CONSTANTS
 # ==========================================
 
 REQUIRED_COLUMNS = [
@@ -55,9 +55,13 @@ REQUIRED_COLUMNS = [
 ]
 
 
+# ==========================================
+# 03. HELPER FUNCTIONS
+# ==========================================
+
 def load_price_file(file):
 
-    if file.name.endswith((".xlsx", ".xls")):
+    if file.name.lower().endswith((".xlsx", ".xls")):
         df = pd.read_excel(file)
 
     else:
@@ -105,11 +109,55 @@ def parse_sku_list(text):
     ))
 
 
-def verify_prices(df):
+def scrape_skus(sku_list, site_date, username, password, progress):
 
     results = []
 
-    for _, row in df.iterrows():
+    with ThreadPoolExecutor(max_workers=10) as executor:
+
+        futures = {
+            executor.submit(
+                get_staging_price,
+                sku,
+                site_date,
+                username,
+                password
+            ): sku
+            for sku in sku_list
+        }
+
+        for i, future in enumerate(as_completed(futures)):
+
+            try:
+                results.append(future.result())
+
+            except Exception as e:
+                results.append({
+                    "SKU": futures[future],
+                    "Staging Full Price": None,
+                    "Staging Current Price": None,
+                    "Discount (%)": None,
+                    "Retrieval Error": str(e)
+                })
+
+            progress.progress(
+                int(100 * (i + 1) / len(sku_list))
+            )
+
+    result_df = pd.DataFrame(results)
+
+    return (
+        result_df.set_index("SKU")
+        .reindex(sku_list)
+        .reset_index()
+    )
+
+
+def verify_prices(final_df):
+
+    results = []
+
+    for _, row in final_df.iterrows():
 
         sku = row["SKU"]
         expected = row["Expected Price"]
@@ -146,12 +194,10 @@ def verify_prices(df):
             difference = actual - expected
 
             if difference == 0:
-
                 status = "🟢 PASS"
                 note = "Price matched."
 
             else:
-
                 status = "🔴 FAIL"
                 note = (
                     f"Expected: {expected:,.0f} / "
@@ -174,7 +220,7 @@ def verify_prices(df):
 
 
 # ==========================================
-# 03. RUN VERIFICATION
+# 04. RUN PROCESS
 # ==========================================
 
 if st.button(
@@ -183,10 +229,7 @@ if st.button(
     use_container_width=True
 ):
 
-    if price_file is None:
-        st.error("Please upload a Price File.")
-
-    elif not sku_input.strip():
+    if not sku_input.strip():
         st.error("Please enter at least one SKU.")
 
     elif not site_date.strip():
@@ -199,285 +242,344 @@ if st.button(
             username = st.secrets["STAGING_USERNAME"]
             password = st.secrets["STAGING_PASSWORD"]
 
+            sku_list = parse_sku_list(sku_input)
+
             progress = st.progress(0)
             status_text = st.empty()
 
-            # 1. Load Price File
-            status_text.write("1/5 - Loading Price File...")
+            # ----------------------------------
+            # MODE 1: SCRAPE ONLY
+            # ----------------------------------
 
-            price_df = load_price_file(price_file)
+            if price_file is None:
 
-            progress.progress(10)
+                status_text.write(
+                    f"Scraping Staging prices for {len(sku_list)} SKUs..."
+                )
 
-            # 2. SKU Mapping
-            status_text.write("2/5 - Mapping SKUs...")
+                staging_df = scrape_skus(
+                    sku_list,
+                    site_date,
+                    username,
+                    password,
+                    progress
+                )
 
-            sku_list = parse_sku_list(sku_input)
+                result_df = staging_df[[
+                    "SKU",
+                    "Staging Full Price",
+                    "Staging Current Price",
+                    "Discount (%)",
+                    "Retrieval Error"
+                ]].copy()
 
-            sku_mapping = pd.DataFrame({
-                "SKU": sku_list
-            })
+                st.session_state["process_mode"] = "Scrape Only"
+                st.session_state["scrape_result"] = result_df
 
-            sku_mapping["Style Code"] = (
-                sku_mapping["SKU"]
-                .str.split("_")
-                .str[0]
-            )
+                status_text.success("Staging scraping completed!")
 
-            duplicate_articles = price_df[
-                price_df["Article"].duplicated(keep=False)
-            ]["Article"].unique()
+            # ----------------------------------
+            # MODE 2: FULL VERIFICATION
+            # ----------------------------------
 
-            price_df = price_df.drop_duplicates(
-                subset="Article",
-                keep="first"
-            )
+            else:
 
-            merged_df = sku_mapping.merge(
-                price_df,
-                left_on="Style Code",
-                right_on="Article",
-                how="left"
-            )
+                status_text.write("1/4 - Loading Price File...")
 
-            merged_df["Mapping Status"] = merged_df[
-                "Article"
-            ].notna().map({
-                True: "Mapped",
-                False: "Not Found"
-            })
+                price_df = load_price_file(price_file)
 
-            merged_df["Expected Price"] = (
-                merged_df["Special_price"]
-                .combine_first(merged_df["Price"])
-            )
+                progress.progress(10)
 
-            progress.progress(20)
+                status_text.write("2/4 - Mapping SKUs...")
 
-            # 3. Staging Scraper
-            status_text.write(
-                f"3/5 - Scraping Staging Prices "
-                f"({len(sku_list)} SKUs)..."
-            )
+                sku_mapping = pd.DataFrame({
+                    "SKU": sku_list
+                })
 
-            scraper_results = []
+                sku_mapping["Style Code"] = (
+                    sku_mapping["SKU"]
+                    .str.split("_")
+                    .str[0]
+                )
 
-            with ThreadPoolExecutor(max_workers=10) as executor:
+                duplicate_articles = price_df[
+                    price_df["Article"].duplicated(keep=False)
+                ]["Article"].unique()
 
-                futures = {
-                    executor.submit(
-                        get_staging_price,
-                        sku,
-                        site_date,
-                        username,
-                        password
-                    ): sku
-                    for sku in sku_list
+                price_df = price_df.drop_duplicates(
+                    subset="Article",
+                    keep="first"
+                )
+
+                merged_df = sku_mapping.merge(
+                    price_df,
+                    left_on="Style Code",
+                    right_on="Article",
+                    how="left"
+                )
+
+                merged_df["Mapping Status"] = (
+                    merged_df["Article"]
+                    .notna()
+                    .map({
+                        True: "Mapped",
+                        False: "Not Found"
+                    })
+                )
+
+                merged_df["Expected Price"] = (
+                    merged_df["Special_price"]
+                    .combine_first(merged_df["Price"])
+                )
+
+                progress.progress(20)
+
+                status_text.write("3/4 - Scraping Staging Prices...")
+
+                staging_df = scrape_skus(
+                    sku_list,
+                    site_date,
+                    username,
+                    password,
+                    progress
+                )
+
+                final_df = merged_df.merge(
+                    staging_df,
+                    on="SKU",
+                    how="left"
+                )
+
+                final_df["Retrieval Error"] = (
+                    final_df["Retrieval Error"].fillna("")
+                )
+
+                status_text.write("4/4 - Verifying Prices...")
+
+                result_df = verify_prices(final_df)
+
+                mapped = (
+                    final_df["Mapping Status"] == "Mapped"
+                ).sum()
+
+                retrieval_errors = (
+                    final_df["Retrieval Error"] != ""
+                ).sum()
+
+                passed = (
+                    result_df["Verification Status"] == "🟢 PASS"
+                ).sum()
+
+                failed = (
+                    result_df["Verification Status"] == "🔴 FAIL"
+                ).sum()
+
+                errors = (
+                    result_df["Verification Status"] == "🟠 ERROR"
+                ).sum()
+
+                st.session_state["process_mode"] = "Full Verification"
+                st.session_state["verification_result"] = result_df
+                st.session_state["final_df"] = final_df
+
+                st.session_state["summary"] = {
+                    "Total SKU": len(result_df),
+                    "Successfully Mapped": mapped,
+                    "Price Mismatch": failed,
+                    "Retrieval Errors": retrieval_errors,
+                    "PASS": passed,
+                    "ERROR": errors
                 }
 
-                for i, future in enumerate(as_completed(futures)):
+                st.session_state["duplicate_articles"] = list(
+                    duplicate_articles
+                )
 
-                    try:
-                        scraper_results.append(future.result())
+                status_text.success("Price verification completed!")
 
-                    except Exception as e:
-                        scraper_results.append({
-                            "SKU": futures[future],
-                            "Staging Full Price": None,
-                            "Staging Current Price": None,
-                            "Discount (%)": None,
-                            "Retrieval Error": str(e)
-                        })
+            # Store common results
+            st.session_state["export_result"] = result_df
 
-                    progress.progress(
-                        20 + int(55 * (i + 1) / len(sku_list))
-                    )
-
-            staging_df = pd.DataFrame(scraper_results)
-
-            # 4. Merge Scraping Results
-            status_text.write("4/5 - Verifying Prices...")
-
-            final_df = merged_df.merge(
-                staging_df,
-                on="SKU",
-                how="left"
-            )
-
-            final_df["Retrieval Error"] = (
-                final_df["Retrieval Error"].fillna("")
-            )
-
-            result_df = verify_prices(final_df)
-
-            progress.progress(90)
-
-            # 5. Dashboard
-            status_text.write("5/5 - Preparing Dashboard...")
-
-            total_sku = len(result_df)
-
-            mapped = (
-                final_df["Mapping Status"] == "Mapped"
-            ).sum()
-
-            retrieval_errors = (
-                final_df["Retrieval Error"] != ""
-            ).sum()
-
-            passed = (
-                result_df["Verification Status"] == "🟢 PASS"
-            ).sum()
-
-            failed = (
-                result_df["Verification Status"] == "🔴 FAIL"
-            ).sum()
-
-            errors = (
-                result_df["Verification Status"] == "🟠 ERROR"
-            ).sum()
-
-            progress.progress(100)
-            status_text.success("Verification completed!")
-
-            # Save results
-            st.session_state["verification_result"] = result_df
-            st.session_state["final_df"] = final_df
-
-            st.session_state["summary"] = {
-                "Total SKU": total_sku,
-                "Successfully Mapped": mapped,
-                "Price Mismatch": failed,
-                "Retrieval Errors": retrieval_errors,
-                "PASS": passed,
-                "ERROR": errors
-            }
-
-            st.session_state["duplicate_articles"] = list(
-                duplicate_articles
-            )
+            st.rerun()
 
         except Exception as e:
 
-            st.error(f"Verification failed: {str(e)}")
+            st.error(f"Process failed: {str(e)}")
 
 
 # ==========================================
-# 04. DASHBOARD
+# 05. DISPLAY RESULTS
 # ==========================================
 
-if "verification_result" in st.session_state:
+if "process_mode" in st.session_state:
 
-    result_df = st.session_state["verification_result"]
-    summary = st.session_state["summary"]
-    final_df = st.session_state["final_df"]
+    mode = st.session_state["process_mode"]
 
     st.divider()
-    st.header("Verification Dashboard")
 
-    col1, col2, col3, col4 = st.columns(4)
+    # ======================================
+    # SCRAPE ONLY DASHBOARD
+    # ======================================
 
-    col1.metric(
-        "Total SKU",
-        summary["Total SKU"]
-    )
+    if mode == "Scrape Only":
 
-    col2.metric(
-        "Successfully Mapped",
-        f'{summary["Successfully Mapped"]}/{summary["Total SKU"]}'
-    )
+        result_df = st.session_state["scrape_result"]
 
-    col3.metric(
-        "Price Mismatch",
-        summary["Price Mismatch"]
-    )
+        st.header("Staging Price Results")
 
-    col4.metric(
-        "Retrieval Errors",
-        summary["Retrieval Errors"]
-    )
+        total_sku = len(result_df)
 
-    st.subheader("Verification Results")
+        successful = (
+            result_df["Retrieval Error"] == ""
+        ).sum()
 
-    col1, col2, col3 = st.columns(3)
+        retrieval_errors = total_sku - successful
 
-    col1.metric("PASS", summary["PASS"])
-    col2.metric("FAIL", summary["Price Mismatch"])
-    col3.metric("ERROR", summary["ERROR"])
+        col1, col2, col3 = st.columns(3)
 
-    st.dataframe(
-        result_df,
-        use_container_width=True,
-        hide_index=True
-    )
+        col1.metric("Total SKU", total_sku)
+        col2.metric("Successfully Retrieved", successful)
+        col3.metric("Retrieval Errors", retrieval_errors)
 
-    # Mismatch list
-    mismatch_df = result_df[
-        result_df["Verification Status"] == "🔴 FAIL"
-    ]
-
-    if not mismatch_df.empty:
-
-        st.subheader("Price Mismatch")
+        st.subheader("Scraped Prices")
 
         st.dataframe(
-            mismatch_df,
+            result_df,
             use_container_width=True,
             hide_index=True
         )
 
-    # Retrieval errors
-    error_df = final_df[
-        final_df["Retrieval Error"] != ""
-    ]
+        error_df = result_df[
+            result_df["Retrieval Error"] != ""
+        ]
 
-    if not error_df.empty:
+        if not error_df.empty:
 
-        st.subheader("Retrieval Errors")
+            st.subheader("Retrieval Errors")
+
+            st.dataframe(
+                error_df[[
+                    "SKU",
+                    "Retrieval Error"
+                ]],
+                use_container_width=True,
+                hide_index=True
+            )
+
+    # ======================================
+    # FULL VERIFICATION DASHBOARD
+    # ======================================
+
+    elif mode == "Full Verification":
+
+        result_df = st.session_state["verification_result"]
+        final_df = st.session_state["final_df"]
+        summary = st.session_state["summary"]
+
+        st.header("Verification Dashboard")
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        col1.metric(
+            "Total SKU",
+            summary["Total SKU"]
+        )
+
+        col2.metric(
+            "Successfully Mapped",
+            f'{summary["Successfully Mapped"]}/{summary["Total SKU"]}'
+        )
+
+        col3.metric(
+            "Price Mismatch",
+            summary["Price Mismatch"]
+        )
+
+        col4.metric(
+            "Retrieval Errors",
+            summary["Retrieval Errors"]
+        )
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric("PASS", summary["PASS"])
+        col2.metric("FAIL", summary["Price Mismatch"])
+        col3.metric("ERROR", summary["ERROR"])
+
+        st.subheader("Verification Results")
 
         st.dataframe(
-            error_df[[
-                "SKU",
-                "Retrieval Error"
-            ]],
+            result_df,
             use_container_width=True,
             hide_index=True
         )
 
-    # Mapping errors
-    mapping_error_df = final_df[
-        final_df["Mapping Status"] != "Mapped"
-    ]
+        mismatch_df = result_df[
+            result_df["Verification Status"] == "🔴 FAIL"
+        ]
 
-    if not mapping_error_df.empty:
+        if not mismatch_df.empty:
 
-        st.subheader("SKU Mapping Errors")
+            st.subheader("Price Mismatch")
 
-        st.dataframe(
-            mapping_error_df[[
-                "SKU",
-                "Style Code"
-            ]],
-            use_container_width=True,
-            hide_index=True
+            st.dataframe(
+                mismatch_df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        error_df = final_df[
+            final_df["Retrieval Error"] != ""
+        ]
+
+        if not error_df.empty:
+
+            st.subheader("Retrieval Errors")
+
+            st.dataframe(
+                error_df[[
+                    "SKU",
+                    "Retrieval Error"
+                ]],
+                use_container_width=True,
+                hide_index=True
+            )
+
+        mapping_error_df = final_df[
+            final_df["Mapping Status"] != "Mapped"
+        ]
+
+        if not mapping_error_df.empty:
+
+            st.subheader("SKU Mapping Errors")
+
+            st.dataframe(
+                mapping_error_df[[
+                    "SKU",
+                    "Style Code"
+                ]],
+                use_container_width=True,
+                hide_index=True
+            )
+
+        duplicate_articles = st.session_state.get(
+            "duplicate_articles",
+            []
         )
 
-    # Duplicate Articles
-    duplicate_articles = st.session_state.get(
-        "duplicate_articles",
-        []
-    )
+        if duplicate_articles:
 
-    if duplicate_articles:
+            st.warning(
+                "Duplicate Articles found: "
+                + ", ".join(duplicate_articles)
+            )
 
-        st.warning(
-            "Duplicate Articles found: "
-            + ", ".join(duplicate_articles)
-        )
 
-    # ==========================================
-    # 05. OPTIONAL EXCEL EXPORT
-    # ==========================================
+# ==========================================
+# 06. OPTIONAL EXCEL EXPORT
+# ==========================================
+
+if "export_result" in st.session_state:
 
     st.divider()
     st.subheader("Export Results")
@@ -489,7 +591,7 @@ if "verification_result" in st.session_state:
         engine="openpyxl"
     ) as writer:
 
-        result_df.to_excel(
+        st.session_state["export_result"].to_excel(
             writer,
             sheet_name="SKU Details",
             index=False
