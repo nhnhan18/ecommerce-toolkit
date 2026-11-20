@@ -36,63 +36,71 @@ def create_session():
 
 
 # =========================================================
-# 3. EXTRACT PRODUCT IMAGE
+# 3. EXTRACT PRODUCT IMAGE FROM PDP
 # =========================================================
 
 def extract_product_image(soup, page_url):
     """
-    Extract the main product image from Charles & Keith PDP.
+    Extract the main product image directly from PDP.
 
     Priority:
-    1. Main product gallery image
-    2. Open Graph image
-    3. Twitter image
+    1. First image in the main PDP gallery (data-index=0)
+    2. First image in the PDP gallery
+    3. Any image with gallery selector
+    4. Open Graph image
+    5. Twitter image
     """
 
-    # 1. Get image from actual product gallery
-    image = soup.select_one(
-        'img.js-fullscreenslides--zoom[data-rel="gallery"]'
-    )
-
-    if image:
-
-        # Try image URL attributes
-        for attribute in (
-            "src",
-            "data-src",
-            "data-lazy",
-            "data-original",
-        ):
-
-            image_url = image.get(attribute)
-
-            if image_url and not image_url.startswith("data:"):
-                return urljoin(page_url, image_url)
-
-        # Try srcset if src is unavailable
-        srcset = image.get("srcset")
-
-        if srcset:
-            image_url = srcset.split(",")[0].strip().split(" ")[0]
-
-            if image_url:
-                return urljoin(page_url, image_url)
-
-    # 2. Fallback to Open Graph / Twitter image
-    fallback_selectors = [
-        ('meta[property="og:image"]', "content"),
-        ('meta[name="twitter:image"]', "content"),
+    selectors = [
+        '.js-pdp-swiper-wrapper img.js-fullscreenslides--zoom[data-index="0"]',
+        '.js-pdp-swiper-wrapper img.js-fullscreenslides--zoom',
+        'img.js-fullscreenslides--zoom[data-rel="gallery"]',
+        'meta[property="og:image"]',
+        'meta[name="twitter:image"]',
     ]
 
-    for selector, attribute in fallback_selectors:
+    for selector in selectors:
 
         element = soup.select_one(selector)
 
-        if element:
-            image_url = element.get(attribute)
+        if not element:
+            continue
 
-            if image_url:
-                return urljoin(page_url, image_url)
+        # Meta image
+        if element.name == "meta":
+            image_url = element.get("content", "")
+
+        else:
+            image_url = ""
+
+            # Try image URL attributes
+            for attribute in (
+                "src",
+                "data-src",
+                "data-lazy",
+                "data-original",
+            ):
+
+                value = element.get(attribute)
+
+                if value and not value.startswith("data:"):
+                    image_url = value
+                    break
+
+            # Fallback to srcset
+            if not image_url:
+
+                srcset = element.get("srcset", "")
+
+                if srcset:
+                    image_url = (
+                        srcset.split(",")[0]
+                        .strip()
+                        .split(" ")[0]
+                    )
+
+        if image_url:
+            return urljoin(page_url, image_url)
 
     return ""
 
@@ -116,20 +124,20 @@ def get_product_info(session, sku):
 
     response = session.get(
         url,
-        timeout=30
+        timeout=30,
     )
 
     response.raise_for_status()
 
     soup = BeautifulSoup(
         response.text,
-        "html.parser"
+        "html.parser",
     )
 
-    # 2. Extract product image
+    # 2. Extract product image directly from PDP
     image_url = extract_product_image(
         soup,
-        response.url
+        response.url,
     )
 
     # 3. Get product details
@@ -154,19 +162,19 @@ def get_product_info(session, sku):
 
     description_url = urljoin(
         BASE_URL,
-        description_element.get("data-descriptions-url")
+        description_element.get("data-descriptions-url"),
     )
 
     description_response = session.get(
         description_url,
-        timeout=30
+        timeout=30,
     )
 
     description_response.raise_for_status()
 
     description_soup = BeautifulSoup(
         description_response.text,
-        "html.parser"
+        "html.parser",
     )
 
     # 5. Get selected color
@@ -182,7 +190,7 @@ def get_product_info(session, sku):
 
     color_link = selected_color.find_parent(
         "a",
-        class_="js-variant-attribute-color"
+        class_="js-variant-attribute-color",
     )
 
     if not color_link:
@@ -196,7 +204,7 @@ def get_product_info(session, sku):
 
     variation_url = urljoin(
         BASE_URL,
-        variation_url
+        variation_url,
     )
 
     # 7. Extract color code and variation ID
@@ -208,7 +216,7 @@ def get_product_info(session, sku):
             key for key in params
             if key.endswith("_color")
         ),
-        None
+        None,
     )
 
     if not color_param:
@@ -249,7 +257,7 @@ def get_product_info(session, sku):
         if size_code and size_label:
             sizes.append({
                 "code": size_code,
-                "label": size_label
+                "label": size_label,
             })
 
     # 9. Remove duplicate sizes
@@ -306,7 +314,7 @@ def find_product_data(obj, depth=0):
 
         found = find_product_data(
             value,
-            depth + 1
+            depth + 1,
         )
 
         if found is not None:
@@ -326,7 +334,9 @@ def get_ats(session, product_info, size):
         product_info["variation_url"]
     )
 
-    params = parse_qs(parsed.query)
+    params = parse_qs(
+        parsed.query,
+    )
 
     dwvar_id = product_info["master_id"]
 
@@ -353,7 +363,7 @@ def get_ats(session, product_info, size):
     # 5. Call VariationCache API
     response = session.get(
         request_url,
-        timeout=30
+        timeout=30,
     )
 
     response.raise_for_status()
@@ -371,7 +381,7 @@ def get_ats(session, product_info, size):
     # 7. Extract ATS information
     availability = product.get(
         "availability",
-        {}
+        {},
     )
 
     return {
