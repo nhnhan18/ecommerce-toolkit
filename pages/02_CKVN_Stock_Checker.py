@@ -7,17 +7,27 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
-from modules.stock_checker import create_session, get_ats, get_product_info
-
-
-st.title("CKVN Stock Checker")
-st.caption(
-    "Check available-to-sell (ATS) by SKU and size for Charles & Keith Vietnam."
+from modules.stock_checker import (
+    create_session,
+    get_ats,
+    get_product_info,
 )
 
 
 # =========================================================
-# 1. INPUT
+# 1. PAGE CONFIGURATION
+# =========================================================
+
+st.title("CKVN Stock Checker")
+
+st.caption(
+    "Check available-to-sell (ATS) by SKU and size "
+    "for Charles & Keith Vietnam."
+)
+
+
+# =========================================================
+# 2. INPUT
 # =========================================================
 
 sku_input = st.text_area(
@@ -31,24 +41,36 @@ max_workers = st.select_slider(
     "Parallel requests per product",
     options=[1, 2, 3, 5, 8],
     value=5,
+    help="Higher values may be faster but send more simultaneous requests to the website.",
 )
 
 
 # =========================================================
-# 2. HELPER FUNCTIONS
+# 3. HELPER FUNCTIONS
 # =========================================================
 
 def parse_sku_list(text):
     raw_skus = re.split(r"[\n,;]+", text)
-    cleaned = [sku.strip().rstrip("\\").strip() for sku in raw_skus]
-    return list(dict.fromkeys(sku for sku in cleaned if sku))
+
+    cleaned = [
+        sku.strip().rstrip("\\").strip()
+        for sku in raw_skus
+    ]
+
+    return list(dict.fromkeys(
+        sku for sku in cleaned if sku
+    ))
 
 
 def check_one_size(product_info, size):
     session = create_session()
 
     try:
-        return get_ats(session, product_info, size)
+        return get_ats(
+            session,
+            product_info,
+            size,
+        )
 
     except Exception as exc:
         return {
@@ -64,30 +86,15 @@ def check_one_size(product_info, size):
         session.close()
 
 
-def get_ats_value(value):
-    return pd.to_numeric(
-        pd.Series([value]), errors="coerce"
-    ).fillna(0).iloc[0]
-
-
-def get_product_status(item):
-    if item["Has error"]:
-        return "Check error"
-
-    if item["Available sizes"] == 0:
-        return "Sold out"
-
-    if item["Sold sizes"] == 0:
-        return "In stock"
-
-    return "Partially in stock"
-
-
 # =========================================================
-# 3. CHECK STOCK
+# 4. CHECK STOCK
 # =========================================================
 
-if st.button("Check Stock", type="primary", use_container_width=True):
+if st.button(
+    "Check Stock",
+    type="primary",
+    use_container_width=True,
+):
 
     sku_list = parse_sku_list(sku_input)
 
@@ -96,33 +103,55 @@ if st.button("Check Stock", type="primary", use_container_width=True):
 
     else:
         all_results = []
+        product_images = {}
 
         progress = st.progress(0)
         status_text = st.empty()
 
         total_skus = len(sku_list)
 
-        for index, sku in enumerate(sku_list, start=1):
+        for index, sku in enumerate(
+            sku_list,
+            start=1,
+        ):
 
             status_text.write(
-                f"[{index}/{total_skus}] Getting product information: {sku}"
+                f"[{index}/{total_skus}] "
+                f"Getting product information: {sku}"
             )
 
             product_session = create_session()
 
             try:
-                product_info = get_product_info(product_session, sku)
+                # Get product information and image URL
+                product_info = get_product_info(
+                    product_session,
+                    sku,
+                )
+
+                product_images[sku] = product_info.get(
+                    "image_url",
+                    "",
+                )
+
                 sizes = product_info["sizes"]
 
                 status_text.write(
-                    f"[{index}/{total_skus}] Checking {sku} ({len(sizes)} sizes)..."
+                    f"[{index}/{total_skus}] "
+                    f"Checking {sku} ({len(sizes)} sizes)..."
                 )
 
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                # Check ATS for all sizes
+                with ThreadPoolExecutor(
+                    max_workers=max_workers
+                ) as executor:
 
                     size_results = list(
                         executor.map(
-                            lambda size: check_one_size(product_info, size),
+                            lambda size: check_one_size(
+                                product_info,
+                                size,
+                            ),
                             sizes,
                         )
                     )
@@ -130,6 +159,8 @@ if st.button("Check Stock", type="primary", use_container_width=True):
                 all_results.extend(size_results)
 
             except Exception as exc:
+
+                product_images[sku] = ""
 
                 all_results.append({
                     "Product ID": "",
@@ -143,8 +174,11 @@ if st.button("Check Stock", type="primary", use_container_width=True):
             finally:
                 product_session.close()
 
-            progress.progress(index / total_skus)
+            progress.progress(
+                index / total_skus
+            )
 
+        # Save results
         result_df = pd.DataFrame(all_results)
 
         expected_columns = [
@@ -156,30 +190,47 @@ if st.button("Check Stock", type="primary", use_container_width=True):
             "Error",
         ]
 
-        result_df = result_df.reindex(columns=expected_columns)
+        result_df = result_df.reindex(
+            columns=expected_columns
+        )
 
         st.session_state["ckvn_stock_result"] = result_df
+        st.session_state["ckvn_stock_images"] = product_images
         st.session_state["ckvn_stock_sku_count"] = total_skus
 
-        status_text.success("Stock check completed.")
+        status_text.success(
+            "Stock check completed."
+        )
 
 
 # =========================================================
-# 4. ATS SUMMARY & PRODUCT INVENTORY
+# 5. PRODUCT INVENTORY
 # =========================================================
 
 if "ckvn_stock_result" in st.session_state:
 
-    result_df = st.session_state["ckvn_stock_result"].copy()
+    result_df = st.session_state[
+        "ckvn_stock_result"
+    ].copy()
+
+    product_images = st.session_state.get(
+        "ckvn_stock_images",
+        {},
+    )
 
     st.divider()
-    st.subheader("ATS Summary")
+    st.subheader("Product Inventory")
 
-    # Prepare product groups
+    # -----------------------------------------------------
+    # 5.1 Build product summary
+    # -----------------------------------------------------
+
     product_rows = []
 
     for sku, group in result_df.groupby(
-        "SKU", sort=False, dropna=False
+        "SKU",
+        sort=False,
+        dropna=False,
     ):
 
         valid_sizes = group[
@@ -187,7 +238,8 @@ if "ckvn_stock_result" in st.session_state:
         ].copy()
 
         valid_sizes["ATS_numeric"] = pd.to_numeric(
-            valid_sizes["ATS"], errors="coerce"
+            valid_sizes["ATS"],
+            errors="coerce",
         ).fillna(0)
 
         available_count = int(
@@ -199,12 +251,17 @@ if "ckvn_stock_result" in st.session_state:
         )
 
         product_errors = group[
-            group["Status"].isin(["ERROR", "PRODUCT_ERROR"])
+            group["Status"].isin([
+                "ERROR",
+                "PRODUCT_ERROR",
+            ])
         ]
 
         product_rows.append({
             "SKU": sku,
-            "Total ATS": int(valid_sizes["ATS_numeric"].sum()),
+            "Total ATS": int(
+                valid_sizes["ATS_numeric"].sum()
+            ),
             "Available sizes": available_count,
             "Sold sizes": sold_count,
             "Size count": len(valid_sizes),
@@ -212,12 +269,9 @@ if "ckvn_stock_result" in st.session_state:
             "Rows": group,
         })
 
-
-    # =====================================================
-    # 5. SEARCH, FILTER & SORT
-    # =====================================================
-
-    st.subheader("Product Inventory")
+    # -----------------------------------------------------
+    # 5.2 Search, filter and sort
+    # -----------------------------------------------------
 
     controls = st.columns([2, 1, 1])
 
@@ -247,22 +301,24 @@ if "ckvn_stock_result" in st.session_state:
         ],
     )
 
-
     visible_products = product_rows.copy()
 
+    # Search
     if search_text.strip():
 
         visible_products = [
-            item for item in visible_products
+            item
+            for item in visible_products
             if search_text.strip().lower()
             in str(item["SKU"]).lower()
         ]
 
-
+    # Filter
     if status_filter == "In stock":
 
         visible_products = [
-            item for item in visible_products
+            item
+            for item in visible_products
             if item["Available sizes"] == item["Size count"]
             and item["Size count"] > 0
             and not item["Has error"]
@@ -271,7 +327,8 @@ if "ckvn_stock_result" in st.session_state:
     elif status_filter == "Partially in stock":
 
         visible_products = [
-            item for item in visible_products
+            item
+            for item in visible_products
             if item["Available sizes"] > 0
             and item["Sold sizes"] > 0
         ]
@@ -279,7 +336,8 @@ if "ckvn_stock_result" in st.session_state:
     elif status_filter == "Sold out":
 
         visible_products = [
-            item for item in visible_products
+            item
+            for item in visible_products
             if item["Size count"] > 0
             and item["Available sizes"] == 0
             and not item["Has error"]
@@ -288,11 +346,12 @@ if "ckvn_stock_result" in st.session_state:
     elif status_filter == "Has errors":
 
         visible_products = [
-            item for item in visible_products
+            item
+            for item in visible_products
             if item["Has error"]
         ]
 
-
+    # Sort
     if sort_option == "Highest ATS":
 
         visible_products.sort(
@@ -303,7 +362,7 @@ if "ckvn_stock_result" in st.session_state:
     elif sort_option == "Lowest ATS":
 
         visible_products.sort(
-            key=lambda item: item["Total ATS"],
+            key=lambda item: item["Total ATS"]
         )
 
     elif sort_option == "Most sold sizes":
@@ -313,19 +372,20 @@ if "ckvn_stock_result" in st.session_state:
             reverse=True,
         )
 
-
     st.caption(
-        f"Showing {len(visible_products)} of {len(product_rows)} products"
+        f"Showing {len(visible_products)} "
+        f"of {len(product_rows)} products"
     )
-
-
-    # =====================================================
-    # 6. PRODUCT CARDS
-    # =====================================================
 
     if not visible_products:
 
-        st.info("No products match the selected search and filters.")
+        st.info(
+            "No products match the selected search and filters."
+        )
+
+    # -----------------------------------------------------
+    # 5.3 Render product cards with images
+    # -----------------------------------------------------
 
     for item in visible_products:
 
@@ -336,45 +396,109 @@ if "ckvn_stock_result" in st.session_state:
         ].copy()
 
         size_rows["ATS_numeric"] = pd.to_numeric(
-            size_rows["ATS"], errors="coerce"
+            size_rows["ATS"],
+            errors="coerce",
         ).fillna(0)
 
         sku = str(item["SKU"])
 
-        availability = get_product_status(item)
+        # Determine availability
+        if item["Has error"]:
 
+            availability = "Check error"
+
+        elif item["Available sizes"] == 0:
+
+            availability = "Sold out"
+
+        elif item["Sold sizes"] == 0:
+
+            availability = "In stock"
+
+        else:
+
+            availability = "Partially in stock"
+
+        # Product card
         with st.container(border=True):
 
-            # ---------------------------------------------
-            # ATS SUMMARY
-            # ---------------------------------------------
-
-            heading_cols = st.columns([3, 1.2, 1])
-
-            heading_cols[0].markdown(
-                f"**{sku}**"
+            image_col, info_col = st.columns(
+                [1, 4],
+                gap="large",
             )
 
-            heading_cols[1].caption("Availability")
-            heading_cols[1].write(availability)
-
-            heading_cols[2].caption("Total ATS")
-            heading_cols[2].markdown(
-                f"### {item['Total ATS']}"
-            )
-
-            st.caption(
-                f"{item['Available sizes']} of "
-                f"{item['Size count']} sizes in stock"
-            )
-
-
             # ---------------------------------------------
-            # PRODUCT DETAILS - VISUAL SIZE CARDS
+            # Product image
             # ---------------------------------------------
 
-            with st.expander("Product Details", expanded=True):
+            with image_col:
 
+                image_url = product_images.get(
+                    sku,
+                    "",
+                )
+
+                if image_url:
+
+                    st.image(
+                        image_url,
+                        use_container_width=True,
+                    )
+
+                else:
+
+                    st.markdown(
+                        """
+                        <div style="
+                            height:170px;
+                            display:flex;
+                            align-items:center;
+                            justify-content:center;
+                            background:#f5f5f5;
+                            border-radius:8px;
+                            color:#888;
+                            font-size:13px;
+                        ">
+                            Image unavailable
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+            # ---------------------------------------------
+            # Product summary and size ATS
+            # ---------------------------------------------
+
+            with info_col:
+
+                summary_cols = st.columns([2, 1])
+
+                summary_cols[0].markdown(
+                    f"**{sku}**"
+                )
+
+                summary_cols[0].caption(
+                    "Availability"
+                )
+
+                summary_cols[0].write(
+                    availability
+                )
+
+                summary_cols[1].caption(
+                    "Total ATS"
+                )
+
+                summary_cols[1].markdown(
+                    f"### {item['Total ATS']}"
+                )
+
+                st.caption(
+                    f"{item['Available sizes']} of "
+                    f"{item['Size count']} sizes in stock"
+                )
+
+                # Size ATS tiles
                 if not size_rows.empty:
 
                     sorted_sizes = size_rows.sort_values(
@@ -394,41 +518,53 @@ if "ckvn_stock_result" in st.session_state:
                             size_index % len(size_cols)
                         ]
 
-                        size = size_row["Size"]
-                        ats = size_row["ATS_numeric"]
-                        status = size_row["Status"]
+                        ats_value = size_row["ATS_numeric"]
 
-                        if status == "IN_STOCK" and ats > 0:
+                        if (
+                            size_row["Status"] == "IN_STOCK"
+                            and ats_value > 0
+                        ):
 
                             col.success(
-                                f"**{size}**\n\n{int(ats)} ATS"
+                                f"**{size_row['Size']}**\n\n"
+                                f"{int(ats_value)} ATS"
                             )
 
-                        elif status == "NOT_AVAILABLE":
+                        elif size_row["Status"] == "NOT_AVAILABLE":
 
                             col.error(
-                                f"**{size}**\n\nSold"
+                                f"**{size_row['Size']}**\n\n"
+                                "Sold"
                             )
 
                         else:
 
                             col.warning(
-                                f"**{size}**\n\nCheck"
+                                f"**{size_row['Size']}**\n\n"
+                                "Check"
                             )
 
-                else:
+            # Product IDs
+            with st.expander("View Product IDs"):
 
-                    st.warning(
-                        "No size information available."
-                    )
+                st.dataframe(
+                    group[
+                        ["Product ID", "Size"]
+                    ].copy(),
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
 
     # =====================================================
-    # 7. ERROR LOG
+    # 6. ERROR LOG
     # =====================================================
 
     error_df = result_df[
-        result_df["Status"].isin(["ERROR", "PRODUCT_ERROR"])
+        result_df["Status"].isin([
+            "ERROR",
+            "PRODUCT_ERROR",
+        ])
     ]
 
     if not error_df.empty:
@@ -445,7 +581,7 @@ if "ckvn_stock_result" in st.session_state:
 
 
     # =====================================================
-    # 8. EXPORT EXCEL - KEEP RAW DATA
+    # 7. EXCEL EXPORT
     # =====================================================
 
     output = io.BytesIO()
@@ -462,13 +598,17 @@ if "ckvn_stock_result" in st.session_state:
         )
 
     file_name = (
-        f"CKVN_Stock_{datetime.now().strftime('%d%m%y_%H%M')}.xlsx"
+        f"CKVN_Stock_"
+        f"{datetime.now().strftime('%d%m%y_%H%M')}.xlsx"
     )
 
     st.download_button(
         "Download Excel",
         data=output.getvalue(),
         file_name=file_name,
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        mime=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
         use_container_width=True,
     )
