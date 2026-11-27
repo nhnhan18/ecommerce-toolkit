@@ -117,7 +117,8 @@ def scrape_skus(sku_list, selected_environment, selected_site_date, progress):
                 sku,
                 selected_site_date,
                 username,
-                password
+                password,
+                brand
             )
             return {
                 "SKU": sku,
