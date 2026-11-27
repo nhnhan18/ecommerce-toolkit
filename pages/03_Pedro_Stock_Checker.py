@@ -1,3 +1,4 @@
+from modules.ui import apply_dashboard_style
 import io
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +16,7 @@ from modules.pedro_stock_checker import (
 
 
 st.set_page_config(page_title="Pedro Stock Checker", page_icon="🧸", layout="wide")
-
+apply_dashboard_style()
 apply_global_styles()
 
 st.title("Pedro Stock Checker")
