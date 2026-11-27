@@ -26,7 +26,7 @@ st.caption("Scrape and verify Charles & Keith Vietnam product prices.")
 
 col1, col2 = st.columns(2)
 with col1:
-    brand = st.selectbox("Brand", ["CK"], index=0)
+    brand = st.selectbox("Brand", ["CK", "PD"], index=0)
 with col2:
     environment = st.selectbox(
         "Environment",
@@ -133,7 +133,7 @@ def scrape_skus(sku_list, selected_environment, selected_site_date, progress):
 
     else:
         def scrape_one(sku):
-            raw = get_production_price(sku)
+            raw = get_production_price(sku, brand)
             return {
                 "SKU": sku,
                 FULL_PRICE_COLUMN: raw.get("Full Price"),
