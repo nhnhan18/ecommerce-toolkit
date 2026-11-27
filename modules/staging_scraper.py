@@ -9,13 +9,21 @@ def get_staging_price(
     sku,
     site_date,
     username,
-    password
+    password,
+    brand="CK"
 ):
 
-    url = (
-        f"https://stag.charleskeith.com/vn/"
-        f"{sku}.html?__siteDate={site_date}"
-    )
+    brand_urls = {
+    "CK": "https://stag.charleskeith.com/vn/",
+    "PD": "https://stag.charleskeith.com/vnp/",
+    }
+    
+    base_url = brand_urls.get(brand)
+    
+    if not base_url:
+        raise ValueError(f"Unsupported brand: {brand}")
+    
+    url = f"{base_url}{sku}.html?__siteDate={site_date}"
 
     try:
         response = requests.get(
