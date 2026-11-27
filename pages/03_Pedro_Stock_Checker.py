@@ -5,6 +5,7 @@ from datetime import datetime
 
 import pandas as pd
 import streamlit as st
+from modules.ui import apply_global_styles
 
 from modules.pedro_stock_checker import (
     create_session,
@@ -12,6 +13,10 @@ from modules.pedro_stock_checker import (
     get_product_info,
 )
 
+
+st.set_page_config(page_title="Pedro Stock Checker", page_icon="🧸", layout="wide")
+
+apply_global_styles()
 
 st.title("Pedro Stock Checker")
 st.caption(
