@@ -20,7 +20,7 @@ st.set_page_config(
     page_icon="🛍️",
     layout="wide"
 )
-
+apply_dashboard_style()
 apply_global_styles()
 
 st.title("Verify Price")
