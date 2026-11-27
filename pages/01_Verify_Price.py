@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
 import streamlit as st
+from modules.ui import apply_global_styles
 
 from modules.production_scraper import get_production_price
 from modules.staging_scraper import get_staging_price
@@ -18,6 +19,8 @@ st.set_page_config(
     page_icon="🛍️",
     layout="wide"
 )
+
+apply_global_styles()
 
 st.title("Verify Price")
 st.caption("Scrape and verify Charles & Keith Vietnam product prices.")
