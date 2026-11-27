@@ -1,76 +1,111 @@
 import streamlit as st
 
 
-def apply_global_styles():
-    """Apply the shared PastelVista theme to every app page."""
+def apply_dashboard_style():
+    """Shared visual styling only. Keeps the existing page layout."""
     st.markdown(
         """
         <style>
         :root {
-            --pv-ink: #30313B;
-            --pv-muted: #737586;
-            --pv-lavender: #E5DFFF;
-            --pv-mint: #BDEFE3;
-            --pv-peach: #FFD9D4;
-            --pv-butter: #FFF0C9;
-            --pv-line: #E8E6EF;
-            --pv-paper: #FFFDF9;
+            --canvas: #F4F5F9;
+            --surface: #FFFFFF;
+            --ink: #252938;
+            --muted: #777D8E;
+            --line: #E8EAF1;
+            --lavender: #E9E5FF;
+            --lavender-strong: #7868D8;
         }
-        .stApp { background: var(--pv-paper); color: var(--pv-ink); }
-        [data-testid="stHeader"] { background: rgba(255,253,249,.88); }
-        [data-testid="stSidebar"] { background: #F5F1FF; border-right: 1px solid var(--pv-line); }
-        h1, h2, h3 { color: var(--pv-ink); letter-spacing: -0.025em; }
-        h1 { font-weight: 750; }
-        [data-testid="stCaptionContainer"] { color: var(--pv-muted); }
+
+        .stApp {
+            background: var(--canvas);
+            color: var(--ink);
+        }
+
+        [data-testid="stHeader"] {
+            background: rgba(244, 245, 249, 0.92);
+        }
+
+        [data-testid="stSidebar"] {
+            background: var(--surface);
+            border-right: 1px solid var(--line);
+        }
+
+        h1, h2, h3 {
+            color: var(--ink);
+            letter-spacing: -0.025em;
+        }
+
+        h1 {
+            font-weight: 750 !important;
+        }
+
+        h2, h3 {
+            font-weight: 700 !important;
+        }
+
+        p, [data-testid="stCaptionContainer"] {
+            color: var(--muted);
+        }
+
+        [data-testid="stMetric"] {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            padding: 1rem;
+            box-shadow: 0 3px 14px rgba(40, 44, 70, 0.035);
+        }
+
+        [data-testid="stMetricLabel"] {
+            color: var(--muted);
+        }
+
+        [data-testid="stMetricValue"] {
+            color: var(--ink);
+            font-weight: 750;
+        }
+
         [data-testid="stVerticalBlockBorderWrapper"] {
-            border-color: var(--pv-line) !important;
-            border-radius: 18px !important;
-            background: rgba(255,255,255,.82);
+            border-color: var(--line) !important;
+            border-radius: 16px !important;
+            background: var(--surface);
         }
+
+        div[data-testid="stDataFrame"] {
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
         div[data-testid="stTextInput"] input,
         div[data-testid="stTextArea"] textarea,
-        div[data-testid="stNumberInput"] input,
+        div[data-testid="stSelectbox"] [data-baseweb="select"],
         div[data-testid="stDateInput"] input,
         div[data-testid="stTimeInput"] input {
-            border-radius: 12px !important;
-            border-color: #DDD8EF !important;
-            background: #FFFFFF !important;
+            border-radius: 10px;
         }
-        div[data-testid="stSelectbox"] [data-baseweb="select"] > div,
-        div[data-testid="stMultiSelect"] [data-baseweb="select"] > div {
-            border-radius: 12px !important;
-            border-color: #DDD8EF !important;
+
+        div.stButton > button,
+        div.stDownloadButton > button {
+            border-radius: 10px;
+            font-weight: 650;
+            min-height: 2.5rem;
         }
-        .stButton > button, .stDownloadButton > button {
-            border-radius: 12px !important;
-            border: 1px solid #D6CFF5 !important;
-            background: var(--pv-lavender) !important;
-            color: #51447E !important;
-            font-weight: 650 !important;
-            transition: transform .12s ease, box-shadow .12s ease;
+
+        div.stButton > button[kind="primary"] {
+            background: var(--lavender-strong);
+            border-color: var(--lavender-strong);
         }
-        .stButton > button:hover, .stDownloadButton > button:hover {
-            border-color: #BDB0F0 !important;
-            box-shadow: 0 4px 14px rgba(105,83,165,.12);
-            transform: translateY(-1px);
+
+        div.stButton > button[kind="primary"]:hover {
+            background: #6858CA;
+            border-color: #6858CA;
         }
-        .stButton > button[kind="primary"] {
-            background: var(--pv-mint) !important;
-            border-color: #A6E0D2 !important;
-            color: #245F55 !important;
+
+        [data-testid="stExpander"] {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 12px;
         }
-        [data-testid="stMetric"] {
-            background: #F3F0FF;
-            border: 1px solid #E6E0FA;
-            border-radius: 16px;
-            padding: 14px 16px;
-        }
-        [data-testid="stMetricLabel"] { color: #6C638A; }
-        [data-testid="stMetricValue"] { color: var(--pv-ink); }
-        [data-testid="stDataFrame"] { border: 1px solid var(--pv-line); border-radius: 12px; overflow: hidden; }
-        [data-testid="stAlert"] { border-radius: 14px; }
-        [data-testid="stExpander"] details { border-color: var(--pv-line); border-radius: 14px; }
-        hr { border-color: var(--pv-line); }
         </style>
         """,
         unsafe_allow_html=True,
