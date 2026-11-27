@@ -80,6 +80,9 @@ def _extract_sizes(soup):
         '.size-selector [data-attr-value]',
         '.size-attribute [data-attr-value]',
         '.product-size [data-attr-value]',
+        # Pedro Vietnam SFCC size swatches (e.g. <span class="js-sizes" data-attr-value="03">36</span>)
+        '.attribute-values--pwshoes .js-sizes[data-attr-value]',
+        '.js-variant-attribute-size .js-sizes[data-attr-value]',
         'select[name*="size" i] option',
         'select[id*="size" i] option',
         'button[data-size]',
@@ -96,7 +99,12 @@ def _extract_sizes(soup):
             )
             label = element.get_text(" ", strip=True)
             if not label:
-                label = element.get("aria-label") or element.get("title") or str(code or "")
+                label = (
+                    element.get("aria-label")
+                    or element.find_parent("a", attrs={"aria-label": True}).get("aria-label")
+                    if element.find_parent("a", attrs={"aria-label": True})
+                    else element.get("title") or str(code or "")
+                )
             if code and label and label.lower() not in {"select", "please select", "choose size"}:
                 sizes.append({"code": str(code).strip(), "label": str(label).strip()})
     unique = {}
