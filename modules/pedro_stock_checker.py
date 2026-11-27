@@ -1,7 +1,5 @@
 """Pedro Vietnam stock checker scraper.
 
-Tách riêng khỏi module CKVN. Dữ liệu tồn theo size lấy từ
-Product-VariationCache -> product.availability.availableToSell.
 """
 
 import json
