@@ -1,7 +1,6 @@
 import io
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
 
 import pandas as pd
 import streamlit as st
@@ -9,6 +8,8 @@ import streamlit as st
 from modules.production_scraper import get_production_price
 from modules.staging_scraper import get_staging_price
 
+from datetime import datetime, date, time
+from zoneinfo import ZoneInfo
 
 st.set_page_config(
     page_title="Verify Price - CK",
@@ -34,12 +35,36 @@ with col2:
         index=0
     )
 
+
 if environment == "Staging":
-    site_date = st.text_input(
-        "Site Date",
-        value="202611180909",
-        help="Applied to the Staging URL only."
-    )
+    st.markdown("**Site Date**")
+
+    date_col, time_col = st.columns([1, 0.8])
+
+    today_vn = datetime.now(
+        ZoneInfo("Asia/Ho_Chi_Minh")
+    ).date()
+
+    with date_col:
+        selected_date = st.date_input(
+            "Date",
+            value=today_vn,
+            format="YYYY-MM-DD",
+            label_visibility="collapsed",
+        )
+
+    with time_col:
+        selected_time = st.time_input(
+            "Time",
+            value=time(0, 0),
+            label_visibility="collapsed",
+        )
+
+    site_date = datetime.combine(
+        selected_date,
+        selected_time,
+    ).strftime("%Y%m%d%H%M")
+
 else:
     site_date = None
 
