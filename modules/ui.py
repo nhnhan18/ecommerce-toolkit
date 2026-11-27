@@ -110,3 +110,8 @@ def apply_dashboard_style():
         """,
         unsafe_allow_html=True,
     )
+
+
+def apply_global_styles():
+    """Backward-compatible alias for pages using the previous function name."""
+    apply_dashboard_style()
