@@ -1,3 +1,5 @@
+import json
+import streamlit.components.v1 as components
 import io
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -243,7 +245,59 @@ def verify_prices(final_df):
         })
 
     return pd.DataFrame(results)
+    
+def copy_all_button(df, button_id="copy-all"):
+    """Tạo nút copy toàn bộ DataFrame để paste vào Excel hoặc Google Sheets."""
 
+    copy_text = df.fillna("").to_csv(
+        sep="\t",
+        index=False,
+        lineterminator="\n",
+    )
+
+    copy_text_js = json.dumps(copy_text).replace("</", "<\\/")
+
+    components.html(
+        f"""
+        <button
+            id="{button_id}"
+            style="
+                padding: 7px 14px;
+                border: 1px solid #d0d0d0;
+                border-radius: 6px;
+                background: white;
+                color: #333;
+                cursor: pointer;
+                font-size: 14px;
+            "
+        >
+            📋 Copy all
+        </button>
+
+        <script>
+            const copyText = {copy_text_js};
+            const button = document.getElementById("{button_id}");
+
+            button.addEventListener("click", async () => {{
+                try {{
+                    await navigator.clipboard.writeText(copyText);
+                    button.innerText = "Copied!";
+                }} catch (error) {{
+                    const textarea = document.createElement("textarea");
+                    textarea.value = copyText;
+                    document.body.appendChild(textarea);
+                    textarea.select();
+
+                    const success = document.execCommand("copy");
+                    textarea.remove();
+
+                    button.innerText = success ? "Copied!" : "Copy failed";
+                }}
+            }});
+        </script>
+        """,
+        height=45,
+    )
 
 # ==========================================
 # 04. RUN PROCESS
@@ -353,7 +407,13 @@ if "process_mode" in st.session_state:
         col3.metric("Retrieval Errors", retrieval_errors)
 
         st.subheader("Scraped Prices")
-        st.dataframe(result_df, use_container_width=True, hide_index=True)
+        copy_all_button(result_df, "copy-scraped-prices")
+        
+        st.dataframe(
+            result_df,
+            use_container_width=True,
+            hide_index=True,
+        )
 
         error_df = result_df[result_df["Retrieval Error"] != ""]
         if not error_df.empty:
@@ -378,7 +438,13 @@ if "process_mode" in st.session_state:
         col3.metric("ERROR", summary["ERROR"])
 
         st.subheader("Verification Results")
-        st.dataframe(result_df, use_container_width=True, hide_index=True)
+        copy_all_button(result_df, "copy-verification-results")
+        
+        st.dataframe(
+            result_df,
+            use_container_width=True,
+            hide_index=True,
+        )
 
         mismatch_df = result_df[result_df["Verification Status"] == "🔴 FAIL"]
         if not mismatch_df.empty:
