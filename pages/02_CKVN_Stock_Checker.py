@@ -6,6 +6,7 @@ from datetime import datetime
 
 import pandas as pd
 import streamlit as st
+from modules.ui import apply_global_styles
 
 from modules.stock_checker import (
     create_session,
@@ -17,6 +18,10 @@ from modules.stock_checker import (
 # =========================================================
 # 1. PAGE CONFIGURATION
 # =========================================================
+
+st.set_page_config(page_title="CKVN Stock Checker", page_icon="📦", layout="wide")
+
+apply_global_styles()
 
 st.title("CKVN Stock Checker")
 
