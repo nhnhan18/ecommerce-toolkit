@@ -4,13 +4,23 @@ import requests
 from bs4 import BeautifulSoup
 
 
-def get_production_price(product_code):
+def get_production_price(product_code, brand="CK"):
     """Scrape a Charles & Keith Vietnam production product page.
 
     The parsing and price-selection logic follows the original production
     Colab scraper supplied by the user.
     """
-    url = f"https://www.charleskeith.vn/vn/{product_code}.html"
+    brand_urls = {
+    "CK": "https://www.charleskeith.vn/vn/",
+    "PD": "https://www.pedroshoes.com/vn/",
+    }
+    
+    base_url = brand_urls.get(brand)
+    
+    if not base_url:
+        raise ValueError(f"Unsupported brand: {brand}")
+    
+    url = f"{base_url}{product_code}.html"
 
     try:
         response = requests.get(url, timeout=10)
