@@ -12,7 +12,7 @@ from datetime import datetime, date, time
 from zoneinfo import ZoneInfo
 
 st.set_page_config(
-    page_title="Verify Price - CK",
+    page_title="Verify Price - SF2",
     page_icon="🛍️",
     layout="wide"
 )
