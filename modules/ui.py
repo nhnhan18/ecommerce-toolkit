@@ -94,12 +94,24 @@ def apply_dashboard_style():
         div.stButton > button[kind="primary"] {
             background: var(--lavender-strong);
             border-color: var(--lavender-strong);
+            color: #FFFFFF !important;
         }
-
+        
+        div.stButton > button[kind="primary"] p {
+            color: #FFFFFF !important;
+        }
+        
         div.stButton > button[kind="primary"]:hover {
             background: #6858CA;
             border-color: #6858CA;
+            color: #FFFFFF !important;
         }
+        
+        div.stButton > button[kind="primary"]:hover p {
+            color: #FFFFFF !important;
+        }
+
+
 
         [data-testid="stExpander"] {
             background: var(--surface);
