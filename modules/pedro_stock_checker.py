@@ -2,14 +2,22 @@
 
 Tách riêng khỏi module CKVN. Dữ liệu tồn theo size lấy từ
 Product-VariationCache -> product.availability.availableToSell.
+
+Quy ước SKU Pedro: <stylecode>_<colour>-VN (ví dụ PW1-66380054_LTGOLD-VN).
+Mở /vn/<sku>.html sẽ tự điều hướng sang women/men và đã chọn sẵn màu.
+Response VariationCache trả về product.id dạng <stylecode>_<colour>_<size>-VN
+(ví dụ PW1-66380054_LTGOLD_37-VN) nên dùng để kiểm tra đúng màu / đúng size.
 """
 
 import json
 import re
+from collections import Counter
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 import requests
 from bs4 import BeautifulSoup
+
+from .stock_utils import build_ats_row
 
 BASE_URL = "https://www.pedroshoes.com"
 HEADERS = {
@@ -19,6 +27,12 @@ HEADERS = {
     "X-Requested-With": "XMLHttpRequest",
 }
 
+# Nhãn size trên web có thể kèm "- Không có sẵn" khi size hết hàng.
+_SIZE_UNAVAILABLE_RE = re.compile(
+    r"\s*[-–]?\s*(?:Không có sẵn|Out of stock|Unavailable).*$",
+    re.IGNORECASE,
+)
+
 
 def create_session():
     session = requests.Session()
@@ -26,8 +40,15 @@ def create_session():
     return session
 
 
+# ---------------------------------------------------------------------------
+# Input handling
+# ---------------------------------------------------------------------------
 def normalize_product_url(value):
-    """Accept a Pedro product URL or a product SKU/path."""
+    """Accept a Pedro product URL or a product SKU/path.
+
+    SKU -> https://www.pedroshoes.com/vn/<sku>.html
+    (website tự điều hướng sang /vn/women/ hoặc /vn/men/ ...)
+    """
     value = (value or "").strip()
     if not value:
         raise ValueError("Vui lòng nhập SKU hoặc URL sản phẩm Pedro.")
@@ -39,7 +60,12 @@ def normalize_product_url(value):
     value = value.lstrip("/")
     if value.endswith(".html"):
         return urljoin(BASE_URL + "/", value)
-    return f"{BASE_URL}/vn/women/{value}.html"
+    return f"{BASE_URL}/vn/{value}.html"
+
+
+def _group_id_from_url(url):
+    """Last path segment without .html, e.g. PW1-66380054_LTGOLD-VN."""
+    return urlparse(url).path.rsplit("/", 1)[-1].removesuffix(".html")
 
 
 def _first_value(obj, keys):
@@ -52,8 +78,33 @@ def _first_value(obj, keys):
     return None
 
 
-def _find_variation_url(soup, page_url):
-    """Find a Product-VariationCache URL exposed in PDP markup."""
+# ---------------------------------------------------------------------------
+# Query-parameter helpers
+# ---------------------------------------------------------------------------
+def _find_param(query, name):
+    """Find a query key such as dwvar_<master>__<colour>-VN_size for name='size'."""
+    name = name.lower()
+    return next(
+        (
+            key
+            for key in query
+            if key.lower() == name or key.lower().endswith("_" + name)
+        ),
+        "",
+    )
+
+
+def _colour_of(query):
+    key = _find_param(query, "color")
+    values = query.get(key) if key else None
+    return values[0] if values else ""
+
+
+# ---------------------------------------------------------------------------
+# Variation URL discovery
+# ---------------------------------------------------------------------------
+def _find_variation_urls(soup, page_url):
+    """Collect every Product-VariationCache URL exposed in the PDP markup."""
     candidates = []
     for element in soup.find_all(True):
         for attr in ("data-url", "href", "action", "data-href"):
@@ -64,34 +115,65 @@ def _find_variation_url(soup, page_url):
     if not candidates:
         # Some templates keep the action URL in inline scripts or JSON attributes.
         html = str(soup)
-        match = re.search(
+        pattern = (
             r"(?:https?:)?//[^\"'\s<>]*Product-VariationCache[^\"'\s<>]*"
-            r"|/[^\"'\s<>]*Product-VariationCache[^\"'\s<>]*",
-            html,
+            r"|/[^\"'\s<>]*Product-VariationCache[^\"'\s<>]*"
         )
-        if match:
-            candidates.append(match.group(0))
+        candidates.extend(match.group(0) for match in re.finditer(pattern, html))
 
-    # Prefer a variation URL that already contains a size parameter.
-    # Pedro's PDP may expose several VariationCache URLs; the first one is
-    # not always the size swatch URL.
-    normalized = [
-        urljoin(
+    urls = []
+    for candidate in candidates:
+        url = urljoin(
             page_url,
             candidate.replace("\\u0026", "&").replace("&amp;", "&"),
         )
-        for candidate in candidates
-    ]
+        if url not in urls:
+            urls.append(url)
+    return urls
 
-    for candidate in normalized:
-        query = parse_qs(urlparse(candidate).query)
-        if any(
-            key.lower().endswith("_size") or key.lower() == "size"
-            for key in query
-        ):
-            return candidate
 
-    return normalized[0] if normalized else ""
+def _pick_variation_url(urls, group_id):
+    """Pick the VariationCache URL that belongs to the SKU's own colour.
+
+    The PDP exposes several VariationCache URLs: size swatches (current colour)
+    but also colour swatches that point to OTHER colours (different pid /
+    colour code). Taking "the first URL with a size parameter" can therefore
+    land on another colour. So:
+      1. keep URLs that carry a size parameter,
+      2. keep URLs whose pid equals the SKU's own group id,
+      3. among those, take the dominant colour code (size swatches all share
+         the current colour, so they outnumber stray colour swatches).
+    """
+    if not urls:
+        return ""
+
+    parsed = [(url, parse_qs(urlparse(url).query)) for url in urls]
+
+    pool = [(u, q) for u, q in parsed if _find_param(q, "size")] or parsed
+
+    if group_id:
+        same_group = [
+            (u, q) for u, q in pool if group_id in q.get("pid", [])
+        ]
+        pool = same_group or pool
+
+    colour_counts = Counter(_colour_of(q) for _, q in pool)
+    dominant = colour_counts.most_common(1)[0][0]
+
+    for url, query in pool:
+        if _colour_of(query) == dominant:
+            return url
+    return pool[0][0]
+
+
+# ---------------------------------------------------------------------------
+# Size discovery
+# ---------------------------------------------------------------------------
+def _clean_size_label(label):
+    """Remove the '- Không có sẵn' suffix. Returns (clean_label, was_unavailable)."""
+    label = " ".join(str(label or "").split())
+    cleaned = _SIZE_UNAVAILABLE_RE.sub("", label).strip()
+    return cleaned, cleaned != label
 
 
 def _extract_sizes(soup):
@@ -103,8 +185,8 @@ def _extract_sizes(soup):
         ".size-attribute [data-attr-value]",
         ".product-size [data-attr-value]",
         # Pedro Vietnam SFCC size swatches
-        '.attribute-values--pwshoes .js-sizes[data-attr-value]',
-        '.js-variant-attribute-size .js-sizes[data-attr-value]',
+        ".attribute-values--pwshoes .js-sizes[data-attr-value]",
+        ".js-variant-attribute-size .js-sizes[data-attr-value]",
         'select[name*="size" i] option',
         'select[id*="size" i] option',
         "button[data-size]",
@@ -131,6 +213,8 @@ def _extract_sizes(soup):
                     or str(code or "")
                 )
 
+            label, site_unavailable = _clean_size_label(label)
+
             if code and label and label.lower() not in {
                 "select",
                 "please select",
@@ -138,7 +222,8 @@ def _extract_sizes(soup):
             }:
                 sizes.append({
                     "code": str(code).strip(),
-                    "label": str(label).strip(),
+                    "label": label,
+                    "site_unavailable": site_unavailable,
                 })
 
     unique = {}
@@ -148,15 +233,23 @@ def _extract_sizes(soup):
     return list(unique.values())
 
 
+# ---------------------------------------------------------------------------
+# Product info
+# ---------------------------------------------------------------------------
 def get_product_info(session, sku_or_url):
     product_url = normalize_product_url(sku_or_url)
     response = session.get(product_url, timeout=30)
     response.raise_for_status()
     soup = BeautifulSoup(response.text, "html.parser")
 
+    # SKU group id (stylecode_colour-VN) comes from the URL we were redirected to.
+    group_id = _group_id_from_url(response.url)
+
     canonical = soup.select_one('link[rel="canonical"]')
     if canonical and canonical.get("href"):
         product_url = urljoin(response.url, canonical["href"])
+    else:
+        product_url = response.url
 
     product_id = ""
     product_name = ""
@@ -176,10 +269,14 @@ def get_product_info(session, sku_or_url):
         except (json.JSONDecodeError, TypeError):
             pass
 
-    if not product_id:
-        product_id = (
-            urlparse(product_url).path.rsplit("/", 1)[-1].removesuffix(".html")
+    # Without the SKU group id we cannot verify colour/size of the response,
+    # so treat it as "not a product page" instead of reporting unverified ATS.
+    if not group_id:
+        raise ValueError(
+            "Không xác định được SKU từ URL sản phẩm Pedro "
+            f"(URL sau điều hướng: {response.url})."
         )
+    sku = group_id
 
     if not product_name:
         title = soup.select_one("h1")
@@ -197,7 +294,10 @@ def get_product_info(session, sku_or_url):
             image_url = urljoin(product_url, element[attr])
             break
 
-    variation_url = _find_variation_url(soup, product_url)
+    variation_url = _pick_variation_url(
+        _find_variation_urls(soup, product_url),
+        group_id,
+    )
     sizes = _extract_sizes(soup)
 
     # Also inspect embedded JSON for size options if markup selectors did not match.
@@ -223,6 +323,7 @@ def get_product_info(session, sku_or_url):
                         sizes.append({
                             "code": str(value),
                             "label": name or str(value),
+                            "site_unavailable": False,
                         })
 
                     stack.extend(node.values())
@@ -236,15 +337,7 @@ def get_product_info(session, sku_or_url):
     # Determine the size query parameter name from the endpoint template.
     size_param = ""
     if variation_url:
-        query = parse_qs(urlparse(variation_url).query)
-        size_param = next(
-            (
-                key
-                for key in query
-                if key.lower().endswith("_size") or key.lower() == "size"
-            ),
-            "",
-        )
+        size_param = _find_param(parse_qs(urlparse(variation_url).query), "size")
 
     if not variation_url:
         raise ValueError(
@@ -262,7 +355,8 @@ def get_product_info(session, sku_or_url):
         )
 
     return {
-        "sku": product_id,
+        "sku": sku,
+        "group_id": group_id,
         "product_name": product_name,
         "product_url": product_url,
         "variation_url": variation_url,
@@ -272,50 +366,107 @@ def get_product_info(session, sku_or_url):
     }
 
 
-def find_product_data(obj, expected_size=None, depth=0):
-    """Find a variation object carrying availableToSell, preferring matching size."""
+# ---------------------------------------------------------------------------
+# VariationCache response handling
+# ---------------------------------------------------------------------------
+def _search_product(obj, depth=0):
+    """Fallback: find any object carrying availability.availableToSell."""
     if depth > 20 or not isinstance(obj, (dict, list)):
         return None
 
     if isinstance(obj, dict):
         availability = obj.get("availability")
-        has_ats = (
+        if (
             isinstance(availability, dict)
             and "availableToSell" in availability
-        )
-
-        if has_ats and obj.get("id") and obj.get("id") != "undefined":
-            if expected_size is None:
-                return obj
-
-            candidate_text = " ".join(
-                str(obj.get(key, ""))
-                for key in ("id", "size", "sizeValue", "variationId")
-            )
-
-            if str(expected_size) in candidate_text:
-                return obj
-
-            # Do not reject the object: many responses contain only one selected variation.
+            and obj.get("id")
+            and obj.get("id") != "undefined"
+        ):
             return obj
-
         values = obj.values()
-
     else:
         values = obj
 
     for value in values:
-        found = find_product_data(value, expected_size, depth + 1)
+        found = _search_product(value, depth + 1)
         if found is not None:
             return found
-
     return None
+
+
+def find_product_data(payload):
+    """Return the variation object. Pedro responses keep it at payload['product']."""
+    if isinstance(payload, dict):
+        product = payload.get("product")
+        if isinstance(product, dict) and product.get("id"):
+            return product
+    return _search_product(payload)
+
+
+def _variation_mismatch(product, product_info, size):
+    """Return an error message when the response is NOT the requested SKU/size.
+
+    Expected: product.id == <stylecode>_<colour>_<size>-VN and
+    product.selectedAttributes.size == requested size label.
+    Returns "" when the variation matches.
+    """
+    pid = str(product.get("id") or "")
+    group_id = product_info.get("group_id") or ""
+    label = str(size["label"]).strip()
+
+    base, dash, tail = group_id.rpartition("-")
+    if dash and len(tail) == 2 and tail.isalpha():
+        prefix_base, market = base, f"-{tail}"
+    else:
+        prefix_base, market = group_id, ""
+
+    if group_id:
+        expected_prefix = f"{prefix_base}_"
+        if not pid.lower().startswith(expected_prefix.lower()):
+            return (
+                f"Variation trả về không khớp SKU: nhận '{pid or '(trống)'}', "
+                f"cần bắt đầu bằng '{expected_prefix}'."
+            )
+
+    selected_size = (product.get("selectedAttributes") or {}).get("size")
+    if selected_size is not None:
+        if str(selected_size).strip() != label:
+            return (
+                f"Variation trả về size '{str(selected_size).strip()}', "
+                f"cần size '{label}'."
+            )
+    elif group_id:
+        expected_id = f"{prefix_base}_{label}{market}"
+        if pid.lower() != expected_id.lower():
+            return (
+                f"Variation trả về '{pid}', cần '{expected_id}' "
+                "(không có selectedAttributes.size để đối chiếu)."
+            )
+
+    return ""
+
+
+def _site_status(product):
+    """Availability text shown by the website (informational only)."""
+    availability = product.get("availability") or {}
+    messages = availability.get("messages")
+    if isinstance(messages, list) and messages:
+        return "; ".join(str(message) for message in messages)
+
+    badge = product.get("availabilityBadge") or {}
+    return str(
+        badge.get("avaliabilityText") or badge.get("availabilityText") or ""
+    )
 
 
 def get_ats(session, product_info, size):
     parsed = urlparse(product_info["variation_url"])
     params = parse_qs(parsed.query)
     params[product_info["size_param"]] = [str(size["code"])]
+
+    # Always request the SKU's own variation group (not a neighbouring colour).
+    if product_info.get("group_id") and "pid" in params:
+        params["pid"] = [product_info["group_id"]]
 
     request_url = urlunparse((
         parsed.scheme,
@@ -336,40 +487,39 @@ def get_ats(session, product_info, size):
             "Pedro VariationCache không trả về JSON hợp lệ."
         ) from exc
 
-    product = find_product_data(
-        payload,
-        expected_size=size["code"],
-    )
+    sku = product_info["sku"]
+    label = size["label"]
 
+    product = find_product_data(payload)
     if not product:
-        raise ValueError(
-            "Không tìm thấy variation có availableToSell trong response."
+        return build_ats_row(
+            "", sku, label, None,
+            error="Không tìm thấy object product trong response.",
         )
 
-    availability = product.get("availability") or {}
-    ats_raw = availability.get("availableToSell")
+    product_id = product.get("id", "")
+    site_status = _site_status(product)
 
-    try:
-        ats = int(float(ats_raw)) if ats_raw is not None else None
-    except (TypeError, ValueError):
-        ats = None
+    mismatch = _variation_mismatch(product, product_info, size)
+    if mismatch:
+        # Wrong variation: never report its ATS.
+        return build_ats_row(
+            product_id, sku, label, None,
+            site_status=site_status,
+            error=mismatch,
+        )
 
-    if ats is None:
-        status = "ERROR"
-    elif ats > 0:
-        status = "IN_STOCK"
-    else:
-        status = "NOT_AVAILABLE"
+    ats_raw = (product.get("availability") or {}).get("availableToSell")
 
-    return {
-        "Product ID": product.get("id", ""),
-        "SKU": product_info["sku"],
-        "Size": size["label"],
-        "ATS": ats,
-        "Status": status,
-        "Error": (
-            ""
-            if ats is not None
-            else "availableToSell không hợp lệ hoặc bị thiếu"
-        ),
-    }
+    error = ""
+    if size.get("site_unavailable"):
+        error = (
+            "availableToSell không hợp lệ hoặc bị thiếu "
+            "(web đánh dấu size này 'Không có sẵn')."
+        )
+
+    return build_ats_row(
+        product_id, sku, label, ats_raw,
+        site_status=site_status,
+        error=error,
+    )
