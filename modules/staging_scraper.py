@@ -44,7 +44,8 @@ def get_staging_price(
                 "Staging Full Price": None,
                 "Staging Current Price": None,
                 "Discount (%)": None,
-                "Retrieval Error": "401 Unauthorized"
+                "Retrieval Error": "401 Unauthorized",
+                "URL": url
             }
 
         if response.status_code != 200:
@@ -53,7 +54,8 @@ def get_staging_price(
                 "Staging Full Price": None,
                 "Staging Current Price": None,
                 "Discount (%)": None,
-                "Retrieval Error": f"HTTP {response.status_code}"
+                "Retrieval Error": f"HTTP {response.status_code}",
+                "URL": url
             }
 
         soup = BeautifulSoup(
@@ -145,7 +147,8 @@ def get_staging_price(
             "Staging Full Price": full_price,
             "Staging Current Price": current_price,
             "Discount (%)": discount,
-            "Retrieval Error": ""
+            "Retrieval Error": "",
+            "URL": url
         }
 
     except Exception as e:
@@ -155,5 +158,6 @@ def get_staging_price(
             "Staging Full Price": None,
             "Staging Current Price": None,
             "Discount (%)": None,
-            "Retrieval Error": str(e)
+            "Retrieval Error": str(e),
+            "URL": url
         }
