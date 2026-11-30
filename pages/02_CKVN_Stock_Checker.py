@@ -13,6 +13,12 @@ from modules.stock_checker import (
     get_ats,
     get_product_info,
 )
+from modules.stock_utils import (
+    ERROR_STATUSES,
+    STOCK_COLUMNS,
+    sort_size_rows,
+    summarize_product,
+)
 
 
 # =========================================================
@@ -84,6 +90,7 @@ def check_one_size(product_info, size):
             "Size": size["label"],
             "ATS": None,
             "Status": "ERROR",
+            "Site Status": "",
             "Error": str(exc),
         }
 
@@ -173,6 +180,7 @@ if st.button(
                     "Size": "",
                     "ATS": None,
                     "Status": "PRODUCT_ERROR",
+                    "Site Status": "",
                     "Error": str(exc),
                 })
 
@@ -186,17 +194,8 @@ if st.button(
         # Save results
         result_df = pd.DataFrame(all_results)
 
-        expected_columns = [
-            "Product ID",
-            "SKU",
-            "Size",
-            "ATS",
-            "Status",
-            "Error",
-        ]
-
         result_df = result_df.reindex(
-            columns=expected_columns
+            columns=STOCK_COLUMNS
         )
 
         st.session_state["ckvn_stock_result"] = result_df
@@ -238,39 +237,15 @@ if "ckvn_stock_result" in st.session_state:
         dropna=False,
     ):
 
-        valid_sizes = group[
-            group["Size"].astype(str) != ""
-        ].copy()
-
-        valid_sizes["ATS_numeric"] = pd.to_numeric(
-            valid_sizes["ATS"],
-            errors="coerce",
-        ).fillna(0)
-
-        available_count = int(
-            (valid_sizes["Status"] == "IN_STOCK").sum()
-        )
-
-        sold_count = int(
-            (valid_sizes["Status"] == "NOT_AVAILABLE").sum()
-        )
-
-        product_errors = group[
-            group["Status"].isin([
-                "ERROR",
-                "PRODUCT_ERROR",
-            ])
-        ]
+        summary = summarize_product(group)
 
         product_rows.append({
             "SKU": sku,
-            "Total ATS": int(
-                valid_sizes["ATS_numeric"].sum()
-            ),
-            "Available sizes": available_count,
-            "Sold sizes": sold_count,
-            "Size count": len(valid_sizes),
-            "Has error": not product_errors.empty,
+            "Total ATS": summary["total_ats"],
+            "Available sizes": summary["available"],
+            "Sold sizes": summary["sold"],
+            "Size count": len(summary["sizes"]),
+            "Has error": summary["has_error"],
             "Rows": group,
         })
 
@@ -403,7 +378,7 @@ if "ckvn_stock_result" in st.session_state:
         size_rows["ATS_numeric"] = pd.to_numeric(
             size_rows["ATS"],
             errors="coerce",
-        ).fillna(0)
+        )
 
         sku = str(item["SKU"])
 
@@ -506,10 +481,7 @@ if "ckvn_stock_result" in st.session_state:
                 # Size ATS tiles
                 if not size_rows.empty:
 
-                    sorted_sizes = size_rows.sort_values(
-                        "Size",
-                        key=lambda col: col.astype(str),
-                    )
+                    sorted_sizes = sort_size_rows(size_rows)
 
                     size_cols = st.columns(
                         min(len(sorted_sizes), 8)
@@ -525,17 +497,14 @@ if "ckvn_stock_result" in st.session_state:
 
                         ats_value = size_row["ATS_numeric"]
 
-                        if (
-                            size_row["Status"] == "IN_STOCK"
-                            and ats_value > 0
-                        ):
+                        if pd.notna(ats_value) and ats_value > 0:
 
                             col.success(
                                 f"**{size_row['Size']}**\n\n"
                                 f"{int(ats_value)} ATS"
                             )
 
-                        elif size_row["Status"] == "NOT_AVAILABLE":
+                        elif pd.notna(ats_value):
 
                             col.error(
                                 f"**{size_row['Size']}**\n\n"
@@ -554,7 +523,7 @@ if "ckvn_stock_result" in st.session_state:
 
                 st.dataframe(
                     group[
-                        ["Product ID", "Size"]
+                        ["Product ID", "Size", "Site Status"]
                     ].copy(),
                     use_container_width=True,
                     hide_index=True,
@@ -566,10 +535,7 @@ if "ckvn_stock_result" in st.session_state:
     # =====================================================
 
     error_df = result_df[
-        result_df["Status"].isin([
-            "ERROR",
-            "PRODUCT_ERROR",
-        ])
+        result_df["Status"].isin(ERROR_STATUSES)
     ]
 
     if not error_df.empty:
