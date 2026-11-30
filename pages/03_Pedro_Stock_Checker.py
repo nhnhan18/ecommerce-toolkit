@@ -13,6 +13,12 @@ from modules.pedro_stock_checker import (
     get_ats,
     get_product_info,
 )
+from modules.stock_utils import (
+    ERROR_STATUSES,
+    STOCK_COLUMNS,
+    sort_size_rows,
+    summarize_product,
+)
 
 
 st.set_page_config(page_title="Pedro Stock Checker", page_icon="🧸", layout="wide")
@@ -56,6 +62,7 @@ def check_one_size(product_info, size):
             "Size": size["label"],
             "ATS": None,
             "Status": "ERROR",
+            "Site Status": "",
             "Error": str(exc),
         }
     finally:
@@ -98,15 +105,14 @@ if st.button("Check Stock", type="primary", use_container_width=True):
                     "Size": "",
                     "ATS": None,
                     "Status": "PRODUCT_ERROR",
+                    "Site Status": "",
                     "Error": str(exc),
                 })
             finally:
                 product_session.close()
             progress.progress(index / total_products)
 
-        result_df = pd.DataFrame(all_results).reindex(columns=[
-            "Product ID", "SKU", "Size", "ATS", "Status", "Error"
-        ])
+        result_df = pd.DataFrame(all_results).reindex(columns=STOCK_COLUMNS)
         st.session_state["pedro_stock_result"] = result_df
         st.session_state["pedro_stock_images"] = product_images
         status_text.success("Pedro stock check completed.")
@@ -120,18 +126,14 @@ if "pedro_stock_result" in st.session_state:
 
     product_rows = []
     for sku, group in result_df.groupby("SKU", sort=False, dropna=False):
-        valid_sizes = group[group["Size"].astype(str) != ""].copy()
-        valid_sizes["ATS_numeric"] = pd.to_numeric(valid_sizes["ATS"], errors="coerce")
-        available_count = int((valid_sizes["ATS_numeric"] > 0).sum())
-        sold_count = int((valid_sizes["ATS_numeric"] == 0).sum())
-        has_error = group["Status"].isin(["ERROR", "PRODUCT_ERROR"]).any()
+        summary = summarize_product(group)
         product_rows.append({
             "SKU": sku,
-            "Total ATS": int(valid_sizes["ATS_numeric"].fillna(0).sum()),
-            "Available sizes": available_count,
-            "Sold sizes": sold_count,
-            "Size count": len(valid_sizes),
-            "Has error": bool(has_error),
+            "Total ATS": summary["total_ats"],
+            "Available sizes": summary["available"],
+            "Sold sizes": summary["sold"],
+            "Size count": len(summary["sizes"]),
+            "Has error": summary["has_error"],
             "Rows": group,
         })
 
@@ -197,21 +199,21 @@ if "pedro_stock_result" in st.session_state:
                 summary_cols[1].markdown(f"### {item['Total ATS']}")
                 st.caption(f"{item['Available sizes']} of {item['Size count']} sizes in stock")
                 if not size_rows.empty:
-                    size_rows = size_rows.sort_values("Size", key=lambda col: col.astype(str))
+                    size_rows = sort_size_rows(size_rows)
                     size_cols = st.columns(min(len(size_rows), 8))
                     for size_index, (_, size_row) in enumerate(size_rows.iterrows()):
                         col = size_cols[size_index % len(size_cols)]
                         ats = size_row["ATS_numeric"]
                         if pd.notna(ats) and ats > 0:
                             col.success(f"**{size_row['Size']}**\n\n{int(ats)} ATS")
-                        elif pd.notna(ats) and ats == 0:
+                        elif pd.notna(ats):
                             col.error(f"**{size_row['Size']}**\n\nSold")
                         else:
                             col.warning(f"**{size_row['Size']}**\n\nCheck")
             with st.expander("View Product IDs"):
-                st.dataframe(group[["Product ID", "Size"]], use_container_width=True, hide_index=True)
+                st.dataframe(group[["Product ID", "Size", "Site Status"]], use_container_width=True, hide_index=True)
 
-    error_df = result_df[result_df["Status"].isin(["ERROR", "PRODUCT_ERROR"])]
+    error_df = result_df[result_df["Status"].isin(ERROR_STATUSES)]
     if not error_df.empty:
         with st.expander(f"View errors ({len(error_df)})"):
             st.dataframe(error_df, use_container_width=True, hide_index=True)
