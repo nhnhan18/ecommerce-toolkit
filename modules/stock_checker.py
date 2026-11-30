@@ -11,6 +11,8 @@ from urllib.parse import (
 import requests
 from bs4 import BeautifulSoup
 
+from .stock_utils import build_ats_row
+
 
 # =========================================================
 # 1. CONFIGURATION
@@ -382,13 +384,14 @@ def get_ats(session, product_info, size):
     availability = product.get(
         "availability",
         {},
-    )
+    ) or {}
 
-    return {
-        "Product ID": product.get("id", ""),
-        "SKU": product_info["sku"],
-        "Size": size["label"],
-        "ATS": availability.get("availableToSell"),
-        "Status": product.get("availabilityStatus", ""),
-        "Error": "",
-    }
+    # Status is derived from ATS (shared rule with Pedro).
+    # The website's own availabilityStatus is kept as "Site Status".
+    return build_ats_row(
+        product.get("id", ""),
+        product_info["sku"],
+        size["label"],
+        availability.get("availableToSell"),
+        site_status=product.get("availabilityStatus", ""),
+    )
