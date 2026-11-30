@@ -11,6 +11,13 @@ from modules.ui import apply_global_styles
 
 from modules.production_scraper import get_production_price
 from modules.staging_scraper import get_staging_price
+from modules.price_verifier import (
+    STATUS_ERROR,
+    STATUS_FAIL,
+    STATUS_NOT_EFFECTIVE,
+    STATUS_PASS,
+    verify_row,
+)
 
 from datetime import datetime, date, time
 from zoneinfo import ZoneInfo
@@ -197,56 +204,21 @@ def scrape_skus(sku_list, selected_environment, selected_site_date, progress):
     )
 
 
-def verify_prices(final_df):
-    results = []
-
-    for _, row in final_df.iterrows():
-        sku = row["SKU"]
-        expected = row["Expected Price"]
-        actual = row[CURRENT_PRICE_COLUMN]
-        retrieval_error = row["Retrieval Error"]
-        mapping_status = row["Mapping Status"]
-
-        if mapping_status != "Mapped":
-            status = "🟠 ERROR"
-            difference = None
-            note = "Style code not found in price file."
-        elif retrieval_error:
-            status = "🟠 ERROR"
-            difference = None
-            note = retrieval_error
-        elif pd.isna(actual) or actual == "":
-            status = "🟠 ERROR"
-            difference = None
-            note = f"{environment} current price not found."
-        elif pd.isna(expected):
-            status = "🟠 ERROR"
-            difference = None
-            note = "Reference price not found."
-        else:
-            actual = float(actual)
-            difference = actual - expected
-            if difference == 0:
-                status = "🟢 PASS"
-                note = "Price matched."
-            else:
-                status = "🔴 FAIL"
-                note = f"Expected: {expected:,.0f} / Actual: {actual:,.0f}"
-
-        results.append({
-            "SKU": sku,
-            "Style Code": row["Style Code"],
-            "Input Full Price": row["Price"],
-            "Input Special Price": row["Special_price"],
-            FULL_PRICE_COLUMN: row[FULL_PRICE_COLUMN],
-            CURRENT_PRICE_COLUMN: actual if not (isinstance(actual, str)) else actual,
-            "Price Difference": difference,
-            "Verification Status": status,
-            "Note / Detail": note
-        })
-
+def verify_prices(final_df, reference_dt):
+    """Verify every row against the price file at the reference date."""
+    results = [
+        verify_row(
+            row,
+            reference_dt,
+            environment,
+            FULL_PRICE_COLUMN,
+            CURRENT_PRICE_COLUMN,
+        )
+        for _, row in final_df.iterrows()
+    ]
     return pd.DataFrame(results)
-    
+
+
 def copy_all_button(df, button_id="copy-all"):
     """Tạo nút copy toàn bộ DataFrame để paste vào Excel hoặc Google Sheets."""
 
@@ -349,19 +321,28 @@ if st.button("🚀 RUN VERIFICATION", type="primary", use_container_width=True):
                 merged_df["Mapping Status"] = merged_df["Article"].notna().map({
                     True: "Mapped", False: "Not Found"
                 })
-                merged_df["Expected Price"] = merged_df["Special_price"].combine_first(
-                    merged_df["Price"]
-                )
 
                 final_df = merged_df.merge(scraped_df, on="SKU", how="left")
                 final_df["Retrieval Error"] = final_df["Retrieval Error"].fillna("")
-                result_df = verify_prices(final_df)
+
+                # Reference date: Site Date on Staging, "now" (Vietnam) on Production
+                if site_date:
+                    reference_dt = datetime.strptime(site_date, "%Y%m%d%H%M")
+                else:
+                    reference_dt = datetime.now(
+                        ZoneInfo("Asia/Ho_Chi_Minh")
+                    ).replace(tzinfo=None)
+
+                result_df = verify_prices(final_df, reference_dt)
 
                 mapped = int((final_df["Mapping Status"] == "Mapped").sum())
                 retrieval_errors = int((final_df["Retrieval Error"] != "").sum())
-                passed = int((result_df["Verification Status"] == "🟢 PASS").sum())
-                failed = int((result_df["Verification Status"] == "🔴 FAIL").sum())
-                errors = int((result_df["Verification Status"] == "🟠 ERROR").sum())
+                passed = int((result_df["Verification Status"] == STATUS_PASS).sum())
+                failed = int((result_df["Verification Status"] == STATUS_FAIL).sum())
+                errors = int((result_df["Verification Status"] == STATUS_ERROR).sum())
+                not_effective = int(
+                    (result_df["Verification Status"] == STATUS_NOT_EFFECTIVE).sum()
+                )
 
                 st.session_state["process_mode"] = "Full Verification"
                 st.session_state["verification_result"] = result_df
@@ -372,7 +353,8 @@ if st.button("🚀 RUN VERIFICATION", type="primary", use_container_width=True):
                     "Price Mismatch": failed,
                     "Retrieval Errors": retrieval_errors,
                     "PASS": passed,
-                    "ERROR": errors
+                    "ERROR": errors,
+                    "NOT EFFECTIVE": not_effective
                 }
                 st.session_state["duplicate_articles"] = list(duplicate_articles)
                 st.session_state["environment"] = environment
@@ -426,6 +408,8 @@ if "process_mode" in st.session_state:
         final_df = st.session_state["final_df"]
         summary = st.session_state["summary"]
         st.header(f"{result_environment} Verification Dashboard")
+        if "Reference Date" in result_df.columns and not result_df.empty:
+            st.caption(f"Reference date: {result_df['Reference Date'].iloc[0]}")
 
         col1, col2, col3, col4 = st.columns(4)
         col1.metric("Total SKU", summary["Total SKU"])
@@ -433,10 +417,11 @@ if "process_mode" in st.session_state:
         col3.metric("Price Mismatch", summary["Price Mismatch"])
         col4.metric("Retrieval Errors", summary["Retrieval Errors"])
 
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
         col1.metric("PASS", summary["PASS"])
         col2.metric("FAIL", summary["Price Mismatch"])
         col3.metric("ERROR", summary["ERROR"])
+        col4.metric("NOT EFFECTIVE", summary.get("NOT EFFECTIVE", 0))
 
         st.subheader("Verification Results")
         copy_all_button(result_df, "copy-verification-results")
@@ -447,7 +432,7 @@ if "process_mode" in st.session_state:
             hide_index=True,
         )
 
-        mismatch_df = result_df[result_df["Verification Status"] == "🔴 FAIL"]
+        mismatch_df = result_df[result_df["Verification Status"] == STATUS_FAIL]
         if not mismatch_df.empty:
             st.subheader("Price Mismatch")
             st.dataframe(mismatch_df, use_container_width=True, hide_index=True)
