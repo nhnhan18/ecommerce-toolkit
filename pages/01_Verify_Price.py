@@ -157,10 +157,7 @@ def scrape_skus(sku_list, selected_environment, selected_site_date, progress):
                 CURRENT_PRICE_COLUMN: raw.get("Staging Current Price"),
                 "Discount (%)": raw.get("Discount (%)"),
                 "Retrieval Error": raw.get("Retrieval Error", "") or "",
-                "URL": (
-                    f"https://stag.charleskeith.com/vn/{sku}.html"
-                    f"?__siteDate={selected_site_date}"
-                )
+                "URL": raw.get("URL", "")
             }
 
     else:
