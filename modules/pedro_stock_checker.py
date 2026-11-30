@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 import requests
 from bs4 import BeautifulSoup
 
-from .stock_utils import build_ats_row
+from .stock_utils import build_ats_row, parse_ats
 
 BASE_URL = "https://www.pedroshoes.com"
 HEADERS = {
@@ -174,6 +174,18 @@ def _clean_size_label(label):
     label = " ".join(str(label or "").split())
     cleaned = _SIZE_UNAVAILABLE_RE.sub("", label).strip()
     return cleaned, cleaned != label
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]*>")
+
+
+def _clean_selected_size(value):
+    """selectedAttributes.size can carry HTML for unavailable sizes, e.g.
+    '41  <span class = variable-property_unavailable ">- Không có sẵn</span>"'.
+    Return just the size label ('41')."""
+    text = _HTML_TAG_RE.sub(" ", str(value))
+    cleaned, _ = _clean_size_label(text)
+    return cleaned
 
 
 def _extract_sizes(soup):
@@ -430,9 +442,10 @@ def _variation_mismatch(product, product_info, size):
 
     selected_size = (product.get("selectedAttributes") or {}).get("size")
     if selected_size is not None:
-        if str(selected_size).strip() != label:
+        shown_size = _clean_selected_size(selected_size)
+        if shown_size != label:
             return (
-                f"Variation trả về size '{str(selected_size).strip()}', "
+                f"Variation trả về size '{shown_size}', "
                 f"cần size '{label}'."
             )
     elif group_id:
@@ -512,11 +525,17 @@ def get_ats(session, product_info, size):
     ats_raw = (product.get("availability") or {}).get("availableToSell")
 
     error = ""
-    if size.get("site_unavailable"):
-        error = (
-            "availableToSell không hợp lệ hoặc bị thiếu "
-            "(web đánh dấu size này 'Không có sẵn')."
+    if parse_ats(ats_raw) is None:
+        # Show what the site actually returned so the cause is visible in Excel.
+        raw_availability = json.dumps(
+            product.get("availability"), ensure_ascii=False
         )
+        error = (
+            "availableToSell không hợp lệ hoặc bị thiếu. "
+            f"availability={raw_availability[:200]}"
+        )
+        if size.get("site_unavailable"):
+            error += " (web đánh dấu size này 'Không có sẵn')"
 
     return build_ats_row(
         product_id, sku, label, ats_raw,
