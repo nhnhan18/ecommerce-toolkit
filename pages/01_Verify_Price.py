@@ -236,9 +236,6 @@ def save_master_to_github(file_bytes, filename, brand_code, settings):
     return path
 
 
-def get_master_stats(df):
-    online = df["isOnlineProduct"].str.lower().eq("online")
-    return len(df), int(online.sum())
 
 
 def render_master_management(settings, brand_label):
@@ -277,14 +274,11 @@ def render_master_management(settings, brand_label):
                 "filename": display_name,
                 "path": path,
             }
-            total_rows, online_rows = get_master_stats(df)
-            st.success(f"{brand_code} Master File connected")
-            st.markdown(f"**{display_name}**")
-            st.caption(f"GitHub path: `{path}`")
-            st.caption(f"Last updated: {updated_at}")
-            metric1, metric2 = st.columns(2)
-            metric1.metric("Total rows", f"{total_rows:,}")
-            metric2.metric("Online products", f"{online_rows:,}")
+
+        st.success(f"{brand_code} Master File connected")
+        st.markdown(f"**{display_name}**")
+        st.caption(f"GitHub path: `{path}`")
+        st.caption(f"Last updated: {updated_at}")
 
     except Exception as exc:
         st.error(f"Unable to load {brand_code} Master File: {exc}")
@@ -307,8 +301,7 @@ def render_master_management(settings, brand_label):
         ):
             try:
                 file_bytes = upload.getvalue()
-                candidate_df = parse_master_bytes(file_bytes, upload.name)
-                total_rows, online_rows = get_master_stats(candidate_df)
+                parse_master_bytes(file_bytes, upload.name)
 
                 with st.spinner(f"Saving {brand_code} Master File..."):
                     saved_path = save_master_to_github(
@@ -318,10 +311,7 @@ def render_master_management(settings, brand_label):
                         settings,
                     )
 
-                st.success(
-                    f"{brand_code} Master File saved to `{saved_path}` "
-                    f"({total_rows:,} rows, {online_rows:,} online products)."
-                )
+                st.success(f"{brand_code} Master File saved to `{saved_path}`.")
                 st.rerun()
             except Exception as exc:
                 st.error(
