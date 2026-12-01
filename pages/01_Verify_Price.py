@@ -1,158 +1,96 @@
-                result_df = verify_prices(final_df, reference_dt, environment)
+from modules.ui import apply_dashboard_style
+import base64
+import io
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
 
-                mapped = int((final_df["Mapping Status"] == "Mapped").sum())
-                retrieval_errors = int((final_df["Retrieval Error"] != "").sum())
-                passed = int((result_df["Verification Status"] == STATUS_PASS).sum())
-                failed = int((result_df["Verification Status"] == STATUS_FAIL).sum())
-                errors = int((result_df["Verification Status"] == STATUS_ERROR).sum())
-                not_effective = int(
-                    (result_df["Verification Status"] == STATUS_NOT_EFFECTIVE).sum()
-                )
+import pandas as pd
+import requests
+import streamlit as st
+import streamlit.components.v1 as components
 
-                st.session_state["process_mode"] = "Full Verification"
-                st.session_state["verification_result"] = result_df
-                st.session_state["final_df"] = final_df
-                st.session_state["summary"] = {
-                    "Total SKU": len(result_df),
-                    "Successfully Mapped": mapped,
-                    "Price Mismatch": failed,
-                    "Retrieval Errors": retrieval_errors,
-                    "PASS": passed,
-                    "ERROR": errors,
-                    "NOT EFFECTIVE": not_effective
-                }
-                st.session_state["duplicate_articles"] = list(duplicate_articles)
-                st.session_state["environment"] = environment
-                st.session_state["brand_label"] = brand_label
-                status_text.success(f"{environment} price verification completed!")
-
-            st.session_state["export_result"] = result_df
-            st.session_state["export_environment"] = environment
-            st.session_state["export_brand"] = brand
-            st.rerun()
-
-        except Exception as exc:
-            st.error(f"Process failed: {str(exc)}")
+from modules.ui import apply_global_styles
+from modules.production_scraper import get_production_price
+from modules.staging_scraper import get_staging_price
+from modules.price_verifier import (
+    STATUS_ERROR,
+    STATUS_FAIL,
+    STATUS_NOT_EFFECTIVE,
+    STATUS_PASS,
+    verify_row,
+)
 
 
 # ==========================================
-# 06. DISPLAY RESULTS
+# 00. PAGE CONFIG
 # ==========================================
 
-if "process_mode" in st.session_state:
-    mode = st.session_state["process_mode"]
-    result_environment = st.session_state.get("environment", "Staging")
-    result_brand = st.session_state.get("brand_label", "Selected Brand")
-    st.divider()
+st.set_page_config(
+    page_title="Verify Price - SF2",
+    page_icon="🛍️",
+    layout="wide"
+)
+apply_dashboard_style()
+apply_global_styles()
 
-    if mode == "Scrape Only":
-        result_df = st.session_state["scrape_result"]
-        st.header(f"{result_brand} · {result_environment} Price Results")
+st.title("Verify Price")
+st.caption("Scrape and verify product prices across supported brands.")
 
-        total_sku = len(result_df)
-        successful = int((result_df["Retrieval Error"] == "").sum())
-        retrieval_errors = total_sku - successful
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Total SKU", total_sku)
-        col2.metric("Successfully Retrieved", successful)
-        col3.metric("Retrieval Errors", retrieval_errors)
+BRANDS = {
+    "Charles & Keith (CK)": {
+        "code": "CK",
+        "master_path_secret": "MASTER_FILE_PATH_CK",
+        "default_path": "data/master_inventory_ck.csv",
+    },
+    "Pedro (PD)": {
+        "code": "PD",
+        "master_path_secret": "MASTER_FILE_PATH_PD",
+        "default_path": "data/master_inventory_pd.csv",
+    },
+}
 
-        st.subheader("Scraped Prices")
-        copy_all_button(result_df, "copy-scraped-prices")
-        st.dataframe(result_df, use_container_width=True, hide_index=True)
+MASTER_REQUIRED_COLUMNS = ["SKU", "SKU_VG", "isOnlineProduct"]
+PRICE_REQUIRED_COLUMNS = [
+    "Article",
+    "Price",
+    "Price_from_date",
+    "Price_to_date",
+    "Special_price",
+    "Special_from_date",
+    "Special_to_date",
+]
 
-        error_df = result_df[result_df["Retrieval Error"] != ""]
-        if not error_df.empty:
-            st.subheader("Retrieval Errors")
-            st.dataframe(
-                error_df[["SKU", "Retrieval Error"]],
-                use_container_width=True,
-                hide_index=True,
-            )
+# ==========================================
+# 01. GITHUB MASTER FILE HELPERS
+# ==========================================
 
-    elif mode == "Full Verification":
-        result_df = st.session_state["verification_result"]
-        final_df = st.session_state["final_df"]
-        summary = st.session_state["summary"]
-        st.header(f"{result_brand} · {result_environment} Verification Dashboard")
-        if "Reference Date" in result_df.columns and not result_df.empty:
-            st.caption(f"Reference date: {result_df['Reference Date'].iloc[0]}")
+def get_github_settings():
+    """Read GitHub settings from Streamlit Secrets. Never hard-code tokens."""
+    token = st.secrets.get("GITHUB_TOKEN", "")
+    repo = st.secrets.get("GITHUB_REPO", "")
+    branch = st.secrets.get("GITHUB_BRANCH", "main")
 
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric("Total SKU", summary["Total SKU"])
-        col2.metric(
-            "Successfully Mapped",
-            f'{summary["Successfully Mapped"]}/{summary["Total SKU"]}',
+    if not token or not repo:
+        return None
+
+    settings = {"token": str(token), "repo": str(repo), "branch": str(branch)}
+    for brand_name, config in BRANDS.items():
+        secret_key = config["master_path_secret"]
+        settings[config["code"]] = st.secrets.get(
+            secret_key, config["default_path"]
         )
-        col3.metric("Price Mismatch", summary["Price Mismatch"])
-        col4.metric("Retrieval Errors", summary["Retrieval Errors"])
-
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric("PASS", summary["PASS"])
-        col2.metric("FAIL", summary["Price Mismatch"])
-        col3.metric("ERROR", summary["ERROR"])
-        col4.metric("NOT EFFECTIVE", summary.get("NOT EFFECTIVE", 0))
-
-        st.subheader("Verification Results")
-        copy_all_button(result_df, "copy-verification-results")
-        st.dataframe(result_df, use_container_width=True, hide_index=True)
-
-        mismatch_df = result_df[result_df["Verification Status"] == STATUS_FAIL]
-        if not mismatch_df.empty:
-            st.subheader("Price Mismatch")
-            st.dataframe(mismatch_df, use_container_width=True, hide_index=True)
-
-        error_df = final_df[final_df["Retrieval Error"] != ""]
-        if not error_df.empty:
-            st.subheader("Retrieval Errors")
-            st.dataframe(
-                error_df[["SKU", "Retrieval Error"]],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-        mapping_error_df = final_df[final_df["Mapping Status"] != "Mapped"]
-        if not mapping_error_df.empty:
-            st.subheader("SKU Mapping Errors")
-            st.dataframe(
-                mapping_error_df[["SKU", "Style Code"]],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-        duplicate_articles = st.session_state.get("duplicate_articles", [])
-        if duplicate_articles:
-            st.warning("Duplicate Articles found: " + ", ".join(duplicate_articles))
+    return settings
 
 
-# ==========================================
-# 07. EXCEL EXPORT
-# ==========================================
+def github_headers(token):
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
 
-if "export_result" in st.session_state:
-    st.divider()
-    st.subheader("Export Results")
-    output = io.BytesIO()
 
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        st.session_state["export_result"].to_excel(
-            writer,
-            sheet_name="SKU Details",
-            index=False
-        )
-
-    export_environment = st.session_state.get("export_environment", "Staging")
-    export_brand = st.session_state.get("export_brand", "CK")
-    env_prefix = "Stag" if export_environment == "Staging" else "Prod"
-    file_name = (
-        f"Pricing_{export_brand}_{env_prefix}_"
-        f"{datetime.now().strftime('%d%m%y')}.xlsx"
-    )
-
-    st.download_button(
-        label="⬇️ Download Excel",
-        data=output.getvalue(),
-        file_name=file_name,
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True
-    )
+def github_contents_url(repo, path):
