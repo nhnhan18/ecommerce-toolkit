@@ -241,12 +241,12 @@ def get_master_stats(df):
     return len(df), int(online.sum())
 
 
-def render_master_management(settings):
-    st.subheader("Master File Management")
-    st.caption(
-        "CK and PD are stored separately. The app reads each brand's own Master File "
-        "from GitHub, so uploaded files remain available after app restarts."
-    )
+def render_master_management(settings, brand_label):
+    """Render Master File Management only for the currently selected brand."""
+    config = BRANDS[brand_label]
+    brand_code = config["code"]
+
+    st.subheader(f"Master File Management · {brand_label}")
 
     if settings is None:
         st.error(
@@ -256,88 +256,82 @@ def render_master_management(settings):
         return {}
 
     loaded = {}
-    cards = st.columns(2)
+    path = settings[brand_code]
 
-    for card, (brand_label, config) in zip(cards, BRANDS.items()):
-        brand_code = config["code"]
-        path = settings[brand_code]
-        with card:
-            st.markdown(f"**{brand_label}**")
-            try:
-                with st.spinner(f"Loading {brand_code} Master File..."):
-                    df, updated_at, display_name = load_master_from_github(
-                        settings["repo"],
-                        settings["branch"],
-                        path,
-                        settings["token"],
-                    )
-
-                if df is None:
-                    st.warning("Missing Master File")
-                    st.caption(f"Expected GitHub path: `{path}`")
-                else:
-                    loaded[brand_code] = {
-                        "df": df,
-                        "updated_at": updated_at,
-                        "filename": display_name,
-                        "path": path,
-                    }
-                    total_rows, online_rows = get_master_stats(df)
-                    st.success("Connected")
-                    st.markdown(f"**{display_name}**")
-                    st.caption(f"GitHub path: `{path}`")
-                    st.caption(f"Last updated: {updated_at}")
-                    metric1, metric2 = st.columns(2)
-                    metric1.metric("Total rows", f"{total_rows:,}")
-                    metric2.metric("Online products", f"{online_rows:,}")
-
-            except Exception as exc:
-                st.error(f"Unable to load {brand_code} Master File: {exc}")
-
-            upload = st.file_uploader(
-                f"Upload / Replace {brand_code} Master File",
-                type=["csv"],
-                key=f"master_upload_{brand_code}",
-                help=(
-                    "The file is validated before replacing the existing Master File. "
-                    "Only the selected brand's file will be updated."
-                ),
+    try:
+        with st.spinner(f"Loading {brand_code} Master File..."):
+            df, updated_at, display_name = load_master_from_github(
+                settings["repo"],
+                settings["branch"],
+                path,
+                settings["token"],
             )
 
-            if upload is not None:
-                if st.button(
-                    f"Save {brand_code} Master File to GitHub",
-                    key=f"save_master_{brand_code}",
-                    use_container_width=True,
-                ):
-                    try:
-                        file_bytes = upload.getvalue()
-                        candidate_df = parse_master_bytes(file_bytes, upload.name)
-                        total_rows, online_rows = get_master_stats(candidate_df)
+        if df is None:
+            st.warning(f"{brand_code} Master File is missing.")
+            st.caption(f"Expected GitHub path: `{path}`")
+        else:
+            loaded[brand_code] = {
+                "df": df,
+                "updated_at": updated_at,
+                "filename": display_name,
+                "path": path,
+            }
+            total_rows, online_rows = get_master_stats(df)
+            st.success(f"{brand_code} Master File connected")
+            st.markdown(f"**{display_name}**")
+            st.caption(f"GitHub path: `{path}`")
+            st.caption(f"Last updated: {updated_at}")
+            metric1, metric2 = st.columns(2)
+            metric1.metric("Total rows", f"{total_rows:,}")
+            metric2.metric("Online products", f"{online_rows:,}")
 
-                        with st.spinner(f"Saving {brand_code} Master File..."):
-                            saved_path = save_master_to_github(
-                                file_bytes,
-                                upload.name,
-                                brand_code,
-                                settings,
-                            )
+    except Exception as exc:
+        st.error(f"Unable to load {brand_code} Master File: {exc}")
 
-                        st.success(
-                            f"{brand_code} Master File saved to `{saved_path}` "
-                            f"({total_rows:,} rows, {online_rows:,} online products)."
-                        )
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Upload failed. Existing Master File was not replaced: {exc}")
+    upload = st.file_uploader(
+        f"Upload / Replace {brand_code} Master File",
+        type=["csv"],
+        key=f"master_upload_{brand_code}",
+        help=(
+            "The file is validated before replacing the existing Master File. "
+            "Only the selected brand's file will be updated."
+        ),
+    )
+
+    if upload is not None:
+        if st.button(
+            f"Save {brand_code} Master File to GitHub",
+            key=f"save_master_{brand_code}",
+            use_container_width=True,
+        ):
+            try:
+                file_bytes = upload.getvalue()
+                candidate_df = parse_master_bytes(file_bytes, upload.name)
+                total_rows, online_rows = get_master_stats(candidate_df)
+
+                with st.spinner(f"Saving {brand_code} Master File..."):
+                    saved_path = save_master_to_github(
+                        file_bytes,
+                        upload.name,
+                        brand_code,
+                        settings,
+                    )
+
+                st.success(
+                    f"{brand_code} Master File saved to `{saved_path}` "
+                    f"({total_rows:,} rows, {online_rows:,} online products)."
+                )
+                st.rerun()
+            except Exception as exc:
+                st.error(
+                    f"Upload failed. Existing Master File was not replaced: {exc}"
+                )
 
     return loaded
 
 
 github_settings = get_github_settings()
-master_files = render_master_management(github_settings)
-
-st.divider()
 
 
 # ==========================================
@@ -353,18 +347,6 @@ with col2:
         "Environment",
         ["Staging", "Production"],
         index=0
-    )
-
-selected_master = master_files.get(brand)
-if selected_master:
-    st.caption(
-        f"Using {brand} Master File: **{selected_master['filename']}** "
-        f"· Updated: {selected_master['updated_at']}"
-    )
-else:
-    st.warning(
-        f"No available Master File for {brand}. Upload or connect the {brand} "
-        "Master File above before expanding SKUs or running verification."
     )
 
 if environment == "Staging":
@@ -399,6 +381,22 @@ price_file = st.file_uploader(
     "Upload Price File (Optional)",
     type=["xlsx", "xls", "txt", "csv"]
 )
+
+# Show only the Master File section for the selected brand, next to SKU inputs.
+st.divider()
+master_files = render_master_management(github_settings, brand_label)
+selected_master = master_files.get(brand)
+
+if selected_master:
+    st.caption(
+        f"Using {brand} Master File: **{selected_master['filename']}** "
+        f"· Updated: {selected_master['updated_at']}"
+    )
+else:
+    st.warning(
+        f"No available Master File for {brand}. Upload or connect the {brand} "
+        "Master File before expanding SKUs or running verification."
+    )
 
 sku_mode = st.radio(
     "SKU Input Type",
