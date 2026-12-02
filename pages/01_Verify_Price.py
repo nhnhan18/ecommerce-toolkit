@@ -464,12 +464,7 @@ def expand_skus(input_values, mode, master_df):
 
     for entered in input_values:
         value = entered.strip()
-        st.write("DEBUG input:", value)
-        st.write("DEBUG mode:", mode)
-        st.write(
-            "DEBUG exact match:",
-            online[online["SKU_VG"].str.casefold() == value.casefold()]
-        )
+
         if mode == "Style Code":
             matched = online[online["_Style Code"].str.casefold() == value.casefold()]
         else:
