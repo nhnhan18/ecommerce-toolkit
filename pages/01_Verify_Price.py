@@ -661,7 +661,7 @@ def render_result_actions(df, button_id, environment, brand_code):
         copy_all_button(df, button_id)
     with download_col:
         st.download_button(
-            label="⬇️ Download Excel",
+            label="📊 Download Excel",
             data=output.getvalue(),
             file_name=file_name,
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
