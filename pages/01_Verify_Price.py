@@ -36,9 +36,6 @@ st.set_page_config(
 apply_dashboard_style()
 apply_global_styles()
 
-st.title("Verify Price")
-st.caption("Scrape and verify product prices across supported brands.")
-
 BRANDS = {
     "Charles & Keith (CK)": {
         "code": "CK",
@@ -328,11 +325,11 @@ github_settings = get_github_settings()
 # 02. INPUT
 # ==========================================
 
-col1, col2 = st.columns(2)
-with col1:
+top_brand_col, top_environment_col, top_date_col = st.columns([1, 1, 1.8])
+with top_brand_col:
     brand_label = st.selectbox("Brand", list(BRANDS.keys()), index=0)
     brand = BRANDS[brand_label]["code"]
-with col2:
+with top_environment_col:
     environment = st.selectbox(
         "Environment",
         ["Staging", "Production"],
@@ -340,25 +337,25 @@ with col2:
     )
 
 if environment == "Staging":
-    st.markdown("**Site Date**")
-    date_col, time_col = st.columns([1, 0.8])
+    with top_date_col:
+        st.markdown("**Site Date**")
+        date_col, time_col = st.columns([1, 0.8])
+        today_vn = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
 
-    today_vn = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
+        with date_col:
+            selected_date = st.date_input(
+                "Date",
+                value=today_vn,
+                format="YYYY-MM-DD",
+                label_visibility="collapsed",
+            )
 
-    with date_col:
-        selected_date = st.date_input(
-            "Date",
-            value=today_vn,
-            format="YYYY-MM-DD",
-            label_visibility="collapsed",
-        )
-
-    with time_col:
-        selected_time = st.time_input(
-            "Time",
-            value=time(0, 0),
-            label_visibility="collapsed",
-        )
+        with time_col:
+            selected_time = st.time_input(
+                "Time",
+                value=time(0, 0),
+                label_visibility="collapsed",
+            )
 
     site_date = datetime.combine(
         selected_date,
@@ -367,16 +364,16 @@ if environment == "Staging":
 else:
     site_date = None
 
-price_file = st.file_uploader(
-    "Upload Price File (Optional)",
-    type=["xlsx", "xls", "txt", "csv"]
-)
+price_file_col, master_file_col = st.columns(2)
+with price_file_col:
+    price_file = st.file_uploader(
+        "Upload Price File (Optional)",
+        type=["xlsx", "xls", "txt", "csv"]
+    )
+with master_file_col:
+    master_files = render_master_management(github_settings, brand_label)
 
-# Show only the Master File section for the selected brand, next to SKU inputs.
-st.divider()
-master_files = render_master_management(github_settings, brand_label)
 selected_master = master_files.get(brand)
-
 if selected_master:
     st.caption(
         f"Using {brand} Master File: **{selected_master['filename']}** "
@@ -388,34 +385,55 @@ else:
         "Master File before expanding SKUs or running verification."
     )
 
-sku_mode = st.radio(
-    "SKU Input Type",
-    ["Style Code", "VG SKU"],
-    horizontal=True,
-    help=(
-        "Style Code expands to all online colours and sizes. "
-        "VG SKU expands to all online sizes for the selected colour."
-    ),
-)
+sku_input_col, sku_preview_col = st.columns(2)
+with sku_input_col:
+    sku_mode = st.radio(
+        "SKU Input Type",
+        ["Style Code", "VG SKU"],
+        horizontal=True,
+        help=(
+            "Style Code expands to all online colours and sizes. "
+            "VG SKU expands to all online sizes for the selected colour."
+        ),
+    )
 
-sku_input = st.text_area(
-    "Enter SKUs",
-    height=150,
-    placeholder=(
-        "Paste one entry per line.\n"
-        "Style Code example: CK-FSCCARRIERM\n"
-        "VG SKU example: CK-FSCCARRIERM_GREY-VN"
-    ),
-)
+    sku_input = st.text_area(
+        "Enter SKUs",
+        height=150,
+        placeholder=(
+            "Paste one entry per line.\n"
+            "Style Code example: CK-FSCCARRIERM\n"
+            "VG SKU example: CK-FSCCARRIERM_GREY-VN"
+        ),
+    )
+
+run_button_col = st.columns([1, 2, 1])[1]
 
 
 # ==========================================
 # 03. CONSTANTS & HELPER FUNCTIONS
-# ==========================================
 
 PRICE_PREFIX = environment
 FULL_PRICE_COLUMN = f"{PRICE_PREFIX} Full Price"
 CURRENT_PRICE_COLUMN = f"{PRICE_PREFIX} Current Price"
+SPECIAL_PRICE_COLUMN = f"{PRICE_PREFIX} Special Price"
+
+
+def special_price_for_display(full_price, current_price):
+    """Show Current Price as Special Price only when it differs from Full Price."""
+    if pd.isna(current_price):
+        return None
+    if pd.isna(full_price):
+        return current_price
+
+    try:
+        if float(full_price) == float(current_price):
+            return None
+    except (TypeError, ValueError):
+        if str(full_price).strip() == str(current_price).strip():
+            return None
+
+    return current_price
 
 
 def load_price_file(file):
@@ -647,42 +665,50 @@ input_status_df = pd.DataFrame(
     columns=["Input", "Input Type", "Mapping Status", "VP SKU Count"]
 )
 
-if input_values:
-    if selected_master:
-        expanded_df, input_status_df = expand_skus(
-            input_values,
-            sku_mode,
-            selected_master["df"],
-        )
-
-        st.subheader("SKU Expansion Preview")
-        status_col1, status_col2, status_col3 = st.columns(3)
-        status_col1.metric("Input Entries", len(input_values))
-        status_col2.metric("Mapped Entries", int(
-            (input_status_df["Mapping Status"] == "Mapped").sum()
-        ))
-        status_col3.metric("Expanded VP SKUs", len(expanded_df))
-
-        with st.expander("Input Mapping Status", expanded=True):
-            st.dataframe(input_status_df, use_container_width=True, hide_index=True)
-
-        if not expanded_df.empty:
-            st.dataframe(
-                expanded_df,
-                use_container_width=True,
-                hide_index=True,
+with sku_preview_col:
+    if input_values:
+        if selected_master:
+            expanded_df, input_status_df = expand_skus(
+                input_values,
+                sku_mode,
+                selected_master["df"],
             )
+
+            st.subheader("SKU Expansion Preview")
+            status_col1, status_col2, status_col3 = st.columns(3)
+            status_col1.metric("Input Entries", len(input_values))
+            status_col2.metric("Mapped Entries", int(
+                (input_status_df["Mapping Status"] == "Mapped").sum()
+            ))
+            status_col3.metric("Expanded VP SKUs", len(expanded_df))
+
+            with st.expander("Input Mapping Status", expanded=True):
+                st.dataframe(input_status_df, use_container_width=True, hide_index=True)
+
+            if not expanded_df.empty:
+                st.dataframe(
+                    expanded_df,
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.warning("No online VP SKUs were found for the entered values.")
         else:
-            st.warning("No online VP SKUs were found for the entered values.")
-    else:
-        st.info("Upload or connect the selected brand's Master File to preview SKU expansion.")
+            st.info("Upload or connect the selected brand's Master File to preview SKU expansion.")
 
 
 # ==========================================
 # 05. RUN PROCESS
 # ==========================================
 
-if st.button("🚀 RUN VERIFICATION", type="primary", use_container_width=True):
+with run_button_col:
+    run_verification = st.button(
+        "🚀 RUN VERIFICATION",
+        type="primary",
+        use_container_width=True,
+    )
+
+if run_verification:
     if not input_values:
         st.error("Please enter at least one Style Code or VG SKU.")
     elif not selected_master:
@@ -713,10 +739,20 @@ if st.button("🚀 RUN VERIFICATION", type="primary", use_container_width=True):
 
             if price_file is None:
                 result_df = sku_mapping.merge(scraped_df, on="SKU", how="left")
+                result_df[SPECIAL_PRICE_COLUMN] = result_df.apply(
+                    lambda row: special_price_for_display(
+                        row[FULL_PRICE_COLUMN],
+                        row[CURRENT_PRICE_COLUMN],
+                    ),
+                    axis=1,
+                )
                 result_df = result_df[[
-                    "Input", "Style Code", "VG SKU", "SKU",
-                    FULL_PRICE_COLUMN, CURRENT_PRICE_COLUMN,
-                    "Discount (%)", "Retrieval Error", "URL"
+                    "Style Code",
+                    "SKU",
+                    FULL_PRICE_COLUMN,
+                    SPECIAL_PRICE_COLUMN,
+                    "Discount (%)",
+                    "Retrieval Error",
                 ]].copy()
 
                 st.session_state["process_mode"] = "Scrape Only"
@@ -754,16 +790,50 @@ if st.button("🚀 RUN VERIFICATION", type="primary", use_container_width=True):
                         ZoneInfo("Asia/Ho_Chi_Minh")
                     ).replace(tzinfo=None)
 
-                result_df = verify_prices(final_df, reference_dt, environment)
+                verification_df = verify_prices(final_df, reference_dt, environment)
 
                 mapped = int((final_df["Mapping Status"] == "Mapped").sum())
                 retrieval_errors = int((final_df["Retrieval Error"] != "").sum())
-                passed = int((result_df["Verification Status"] == STATUS_PASS).sum())
-                failed = int((result_df["Verification Status"] == STATUS_FAIL).sum())
-                errors = int((result_df["Verification Status"] == STATUS_ERROR).sum())
+                passed = int((verification_df["Verification Status"] == STATUS_PASS).sum())
+                failed = int((verification_df["Verification Status"] == STATUS_FAIL).sum())
+                errors = int((verification_df["Verification Status"] == STATUS_ERROR).sum())
                 not_effective = int(
-                    (result_df["Verification Status"] == STATUS_NOT_EFFECTIVE).sum()
+                    (verification_df["Verification Status"] == STATUS_NOT_EFFECTIVE).sum()
                 )
+
+                display_df = verification_df.copy()
+                display_df["Style Code"] = final_df["Style Code"].to_numpy()
+                display_df[SPECIAL_PRICE_COLUMN] = [
+                    special_price_for_display(full_price, current_price)
+                    for full_price, current_price in zip(
+                        final_df[FULL_PRICE_COLUMN],
+                        final_df[CURRENT_PRICE_COLUMN],
+                    )
+                ]
+
+                display_columns = [
+                    "Verification Status",
+                    "Style Code",
+                    "SKU",
+                    "Reference Date",
+                    FULL_PRICE_COLUMN,
+                    SPECIAL_PRICE_COLUMN,
+                    "Note / Detail",
+                ]
+                if (display_df["Verification Status"] != STATUS_PASS).any():
+                    for difference_column in [
+                        "Full Price Difference",
+                        "Price Difference",
+                    ]:
+                        display_df.loc[
+                            display_df["Verification Status"] == STATUS_PASS,
+                            difference_column,
+                        ] = None
+                    display_columns.extend([
+                        "Full Price Difference",
+                        "Price Difference",
+                    ])
+                result_df = display_df[display_columns].copy()
 
                 st.session_state["process_mode"] = "Full Verification"
                 st.session_state["verification_result"] = result_df
@@ -817,18 +887,8 @@ if "process_mode" in st.session_state:
         copy_all_button(result_df, "copy-scraped-prices")
         st.dataframe(result_df, use_container_width=True, hide_index=True)
 
-        error_df = result_df[result_df["Retrieval Error"] != ""]
-        if not error_df.empty:
-            st.subheader("Retrieval Errors")
-            st.dataframe(
-                error_df[["SKU", "Retrieval Error"]],
-                use_container_width=True,
-                hide_index=True,
-            )
-
     elif mode == "Full Verification":
         result_df = st.session_state["verification_result"]
-        final_df = st.session_state["final_df"]
         summary = st.session_state["summary"]
         st.header(f"{result_brand} · {result_environment} Verification Dashboard")
         if "Reference Date" in result_df.columns and not result_df.empty:
@@ -852,29 +912,6 @@ if "process_mode" in st.session_state:
         st.subheader("Verification Results")
         copy_all_button(result_df, "copy-verification-results")
         st.dataframe(result_df, use_container_width=True, hide_index=True)
-
-        mismatch_df = result_df[result_df["Verification Status"] == STATUS_FAIL]
-        if not mismatch_df.empty:
-            st.subheader("Price Mismatch")
-            st.dataframe(mismatch_df, use_container_width=True, hide_index=True)
-
-        error_df = final_df[final_df["Retrieval Error"] != ""]
-        if not error_df.empty:
-            st.subheader("Retrieval Errors")
-            st.dataframe(
-                error_df[["SKU", "Retrieval Error"]],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-        mapping_error_df = final_df[final_df["Mapping Status"] != "Mapped"]
-        if not mapping_error_df.empty:
-            st.subheader("SKU Mapping Errors")
-            st.dataframe(
-                mapping_error_df[["SKU", "Style Code"]],
-                use_container_width=True,
-                hide_index=True,
-            )
 
         duplicate_articles = st.session_state.get("duplicate_articles", [])
         if duplicate_articles:
