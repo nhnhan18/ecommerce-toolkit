@@ -385,7 +385,7 @@ with sku_input_col:
 
     sku_input = st.text_area(
         "Enter SKUs",
-        height=450,
+        height=480,
         placeholder=(
             "Paste one entry per line.\n"
             "Style Code example: CK-FSCCARRIERM\n"
