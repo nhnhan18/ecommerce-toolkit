@@ -407,9 +407,6 @@ with sku_input_col:
         ),
     )
 
-run_button_col = st.columns([1, 2, 1])[1]
-
-
 # ==========================================
 # 03. CONSTANTS & HELPER FUNCTIONS
 
@@ -701,6 +698,7 @@ with sku_preview_col:
 # 05. RUN PROCESS
 # ==========================================
 
+run_button_col = st.columns([1, 2, 1])[1]
 with run_button_col:
     run_verification = st.button(
         "🚀 RUN VERIFICATION",
