@@ -236,11 +236,9 @@ def save_master_to_github(file_bytes, filename, brand_code, settings):
 
 
 def render_master_management(settings, brand_label):
-    """Render Master File Management only for the currently selected brand."""
+    """Render the selected brand's inventory upload and connection status."""
     config = BRANDS[brand_label]
     brand_code = config["code"]
-
-    st.subheader(f"Master File Management · {brand_label}")
 
     if settings is None:
         st.error(
@@ -263,7 +261,6 @@ def render_master_management(settings, brand_label):
 
         if df is None:
             st.warning(f"{brand_code} Master File is missing.")
-            st.caption(f"Expected GitHub path: `{path}`")
         else:
             loaded[brand_code] = {
                 "df": df,
@@ -271,49 +268,46 @@ def render_master_management(settings, brand_label):
                 "filename": display_name,
                 "path": path,
             }
-
-        st.success(f"{brand_code} Master File connected")
-        st.markdown(f"**{display_name}**")
-        st.caption(f"GitHub path: `{path}`")
-        st.caption(f"Last updated: {updated_at}")
+            st.caption(display_name)
+            st.markdown(
+                f"<div style='text-align:right;color:#72a85b;font-size:0.82rem'>"
+                f"<em>*{brand_code} Master File connected</em></div>",
+                unsafe_allow_html=True,
+            )
 
     except Exception as exc:
         st.error(f"Unable to load {brand_code} Master File: {exc}")
 
     upload = st.file_uploader(
-        f"Upload / Replace {brand_code} Master File",
+        f"Upload/Replace {brand_code} Inventory File",
         type=["csv"],
         key=f"master_upload_{brand_code}",
-        help=(
-            "The file is validated before replacing the existing Master File. "
-            "Only the selected brand's file will be updated."
-        ),
+        help="Upload a CSV inventory file to replace the selected brand's Master File.",
     )
 
-    if upload is not None:
-        if st.button(
-            f"Save {brand_code} Master File to GitHub",
-            key=f"save_master_{brand_code}",
-            use_container_width=True,
-        ):
-            try:
-                file_bytes = upload.getvalue()
-                parse_master_bytes(file_bytes, upload.name)
+    if upload is not None and st.button(
+        f"Save {brand_code} Master File to GitHub",
+        key=f"save_master_{brand_code}",
+        use_container_width=True,
+    ):
+        try:
+            file_bytes = upload.getvalue()
+            parse_master_bytes(file_bytes, upload.name)
 
-                with st.spinner(f"Saving {brand_code} Master File..."):
-                    saved_path = save_master_to_github(
-                        file_bytes,
-                        upload.name,
-                        brand_code,
-                        settings,
-                    )
-
-                st.success(f"{brand_code} Master File saved to `{saved_path}`.")
-                st.rerun()
-            except Exception as exc:
-                st.error(
-                    f"Upload failed. Existing Master File was not replaced: {exc}"
+            with st.spinner(f"Saving {brand_code} Master File..."):
+                saved_path = save_master_to_github(
+                    file_bytes,
+                    upload.name,
+                    brand_code,
+                    settings,
                 )
+
+            st.success(f"{brand_code} Master File saved to `{saved_path}`.")
+            st.rerun()
+        except Exception as exc:
+            st.error(
+                f"Upload failed. Existing Master File was not replaced: {exc}"
+            )
 
     return loaded
 
@@ -374,16 +368,6 @@ with master_file_col:
     master_files = render_master_management(github_settings, brand_label)
 
 selected_master = master_files.get(brand)
-if selected_master:
-    st.caption(
-        f"Using {brand} Master File: **{selected_master['filename']}** "
-        f"· Updated: {selected_master['updated_at']}"
-    )
-else:
-    st.warning(
-        f"No available Master File for {brand}. Upload or connect the {brand} "
-        "Master File before expanding SKUs or running verification."
-    )
 
 sku_input_col, sku_preview_col = st.columns(2)
 with sku_input_col:
@@ -652,6 +636,30 @@ def copy_all_button(df, button_id="copy-all"):
     )
 
 
+
+def render_result_actions(df, button_id, environment, brand_code):
+    """Render the copy and Excel download controls on one row."""
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="SKU Details", index=False)
+
+    env_prefix = "Stag" if environment == "Staging" else "Prod"
+    file_name = (
+        f"Pricing_{brand_code}_{env_prefix}_"
+        f"{datetime.now().strftime('%d%m%y')}.xlsx"
+    )
+
+    copy_col, download_col, _ = st.columns([0.12, 0.2, 0.68])
+    with copy_col:
+        copy_all_button(df, button_id)
+    with download_col:
+        st.download_button(
+            label="⬇️ Download Excel",
+            data=output.getvalue(),
+            file_name=file_name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
 # ==========================================
 # 04. SKU EXPANSION PREVIEW
 # ==========================================
@@ -663,35 +671,17 @@ input_status_df = pd.DataFrame(
 )
 
 with sku_preview_col:
-    if input_values:
-        if selected_master:
-            expanded_df, input_status_df = expand_skus(
-                input_values,
-                sku_mode,
-                selected_master["df"],
-            )
+    if input_values and selected_master:
+        expanded_df, input_status_df = expand_skus(
+            input_values,
+            sku_mode,
+            selected_master["df"],
+        )
 
-            st.subheader("SKU Expansion Preview")
-            status_col1, status_col2, status_col3 = st.columns(3)
-            status_col1.metric("Input Entries", len(input_values))
-            status_col2.metric("Mapped Entries", int(
-                (input_status_df["Mapping Status"] == "Mapped").sum()
-            ))
-            status_col3.metric("Expanded VP SKUs", len(expanded_df))
+        st.subheader("SKU Expansion Preview")
+        with st.expander("Input Mapping Status", expanded=True):
+            st.dataframe(input_status_df, use_container_width=True, hide_index=True)
 
-            with st.expander("Input Mapping Status", expanded=True):
-                st.dataframe(input_status_df, use_container_width=True, hide_index=True)
-
-            if not expanded_df.empty:
-                st.dataframe(
-                    expanded_df,
-                    use_container_width=True,
-                    hide_index=True,
-                )
-            else:
-                st.warning("No online VP SKUs were found for the entered values.")
-        else:
-            st.info("Upload or connect the selected brand's Master File to preview SKU expansion.")
 
 
 # ==========================================
@@ -763,9 +753,6 @@ if run_verification:
                 status_text.write("Loading Price File and mapping Style Codes...")
                 price_df = load_price_file(price_file)
 
-                duplicate_articles = price_df[
-                    price_df["Article"].duplicated(keep=False)
-                ]["Article"].unique()
                 price_df = price_df.drop_duplicates(subset="Article", keep="first")
 
                 merged_df = sku_mapping.merge(
@@ -845,14 +832,10 @@ if run_verification:
                     "ERROR": errors,
                     "NOT EFFECTIVE": not_effective
                 }
-                st.session_state["duplicate_articles"] = list(duplicate_articles)
                 st.session_state["environment"] = environment
                 st.session_state["brand_label"] = brand_label
                 status_text.success(f"{environment} price verification completed!")
 
-            st.session_state["export_result"] = result_df
-            st.session_state["export_environment"] = environment
-            st.session_state["export_brand"] = brand
             st.rerun()
 
         except Exception as exc:
@@ -873,16 +856,13 @@ if "process_mode" in st.session_state:
         result_df = st.session_state["scrape_result"]
         st.header(f"{result_brand} · {result_environment} Price Results")
 
-        total_sku = len(result_df)
-        successful = int((result_df["Retrieval Error"] == "").sum())
-        retrieval_errors = total_sku - successful
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Total SKU", total_sku)
-        col2.metric("Successfully Retrieved", successful)
-        col3.metric("Retrieval Errors", retrieval_errors)
-
-        st.subheader("Scraped Prices")
-        copy_all_button(result_df, "copy-scraped-prices")
+        brand_code = BRANDS.get(result_brand, {}).get("code", "CK")
+        render_result_actions(
+            result_df,
+            "copy-scraped-prices",
+            result_environment,
+            brand_code,
+        )
         st.dataframe(result_df, use_container_width=True, hide_index=True)
 
     elif mode == "Full Verification":
@@ -908,42 +888,13 @@ if "process_mode" in st.session_state:
         col4.metric("NOT EFFECTIVE", summary.get("NOT EFFECTIVE", 0))
 
         st.subheader("Verification Results")
-        copy_all_button(result_df, "copy-verification-results")
+        brand_code = BRANDS.get(result_brand, {}).get("code", "CK")
+        render_result_actions(
+            result_df,
+            "copy-verification-results",
+            result_environment,
+            brand_code,
+        )
         st.dataframe(result_df, use_container_width=True, hide_index=True)
 
-        duplicate_articles = st.session_state.get("duplicate_articles", [])
-        if duplicate_articles:
-            st.warning("Duplicate Articles found: " + ", ".join(duplicate_articles))
 
-
-# ==========================================
-# 07. EXCEL EXPORT
-# ==========================================
-
-if "export_result" in st.session_state:
-    st.divider()
-    st.subheader("Export Results")
-    output = io.BytesIO()
-
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        st.session_state["export_result"].to_excel(
-            writer,
-            sheet_name="SKU Details",
-            index=False
-        )
-
-    export_environment = st.session_state.get("export_environment", "Staging")
-    export_brand = st.session_state.get("export_brand", "CK")
-    env_prefix = "Stag" if export_environment == "Staging" else "Prod"
-    file_name = (
-        f"Pricing_{export_brand}_{env_prefix}_"
-        f"{datetime.now().strftime('%d%m%y')}.xlsx"
-    )
-
-    st.download_button(
-        label="⬇️ Download Excel",
-        data=output.getvalue(),
-        file_name=file_name,
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        use_container_width=True
-    )
