@@ -111,6 +111,26 @@ def apply_dashboard_style():
             color: #FFFFFF !important;
         }
 
+        div.stDownloadButton > button {
+            background: #FFFFFF !important;
+            border: 1px solid #2E9D57 !important;
+            color: #23864C !important;
+        }
+
+        div.stDownloadButton > button p {
+            color: #23864C !important;
+        }
+
+        div.stDownloadButton > button:hover {
+            background: #F0F8F2 !important;
+            border-color: #258B4D !important;
+            color: #1F7A43 !important;
+        }
+
+        div.stDownloadButton > button:hover p {
+            color: #1F7A43 !important;
+        }
+
 
 
         [data-testid="stExpander"] {
