@@ -268,13 +268,6 @@ def render_master_management(settings, brand_label):
                 "filename": display_name,
                 "path": path,
             }
-            st.caption(display_name)
-            st.markdown(
-                f"<div style='text-align:right;color:#72a85b;font-size:0.82rem'>"
-                f"<em>*{brand_code} Master File connected</em></div>",
-                unsafe_allow_html=True,
-            )
-
     except Exception as exc:
         st.error(f"Unable to load {brand_code} Master File: {exc}")
 
@@ -284,6 +277,17 @@ def render_master_management(settings, brand_label):
         key=f"master_upload_{brand_code}",
         help="Upload a CSV inventory file to replace the selected brand's Master File.",
     )
+
+    if brand_code in loaded:
+        filename_col, connection_col = st.columns([0.68, 0.32])
+        with filename_col:
+            st.caption(loaded[brand_code]["filename"])
+        with connection_col:
+            st.markdown(
+                f"<div style='text-align:right;color:#72a85b;font-size:0.82rem'>"
+                f"<em>*{brand_code} Master File connected</em></div>",
+                unsafe_allow_html=True,
+            )
 
     if upload is not None and st.button(
         f"Save {brand_code} Master File to GitHub",
@@ -383,7 +387,7 @@ with sku_input_col:
 
     sku_input = st.text_area(
         "Enter SKUs",
-        height=150,
+        height=420,
         placeholder=(
             "Paste one entry per line.\n"
             "Style Code example: CK-FSCCARRIERM\n"
@@ -680,7 +684,12 @@ with sku_preview_col:
 
         st.subheader("SKU Expansion Preview")
         with st.expander("Input Mapping Status", expanded=True):
-            st.dataframe(input_status_df, use_container_width=True, hide_index=True)
+            st.dataframe(
+                input_status_df,
+                use_container_width=True,
+                hide_index=True,
+                height=420,
+            )
 
 
 
