@@ -336,23 +336,21 @@ with top_environment_col:
 
 if environment == "Staging":
     with top_date_col:
-        st.markdown("**Site Date**")
         date_col, time_col = st.columns([1, 0.8])
         today_vn = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
 
         with date_col:
             selected_date = st.date_input(
-                "Date",
+                "Site Date",
                 value=today_vn,
                 format="YYYY-MM-DD",
-                label_visibility="collapsed",
             )
 
         with time_col:
             selected_time = st.time_input(
                 "Time",
                 value=time(0, 0),
-                label_visibility="collapsed",
+                label_visibility="hidden",
             )
 
     site_date = datetime.combine(
@@ -387,7 +385,7 @@ with sku_input_col:
 
     sku_input = st.text_area(
         "Enter SKUs",
-        height=420,
+        height=450,
         placeholder=(
             "Paste one entry per line.\n"
             "Style Code example: CK-FSCCARRIERM\n"
@@ -613,6 +611,11 @@ def copy_all_button(df, button_id="copy-all"):
                 color: #333;
                 cursor: pointer;
                 font-size: 14px;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                min-width: 140px;
+                white-space: nowrap;
             "
         >
             📋 Copy all
@@ -653,7 +656,7 @@ def render_result_actions(df, button_id, environment, brand_code):
         f"{datetime.now().strftime('%d%m%y')}.xlsx"
     )
 
-    copy_col, download_col, _ = st.columns([0.12, 0.2, 0.68])
+    copy_col, download_col, _ = st.columns([0.2, 0.25, 0.55])
     with copy_col:
         copy_all_button(df, button_id)
     with download_col:
