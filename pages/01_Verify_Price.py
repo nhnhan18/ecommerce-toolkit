@@ -515,8 +515,8 @@ def scrape_skus(sku_list, selected_environment, selected_site_date, selected_bra
     results = []
 
     if selected_environment == "Staging":
-        username = st.secrets.get("STAGING_USERNAME", "")
-        password = st.secrets.get("STAGING_PASSWORD", "")
+        username = st.secrets.get(f"STAGING_USERNAME_{selected_brand}", "")
+        password = st.secrets.get(f"STAGING_PASSWORD_{selected_brand}", "")
         if not username or not password:
             raise ValueError(
                 "Missing STAGING_USERNAME or STAGING_PASSWORD in Streamlit Secrets."
