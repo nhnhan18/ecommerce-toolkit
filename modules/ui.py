@@ -115,6 +115,26 @@ def apply_dashboard_style():
             background: #FFFFFF !important;
             border: 1px solid #2E9D57 !important;
             color: #23864C !important;
+            height: 40px !important;
+            min-height: 40px !important;
+            padding: 0 14px !important;
+            box-sizing: border-box;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+        }
+
+        div.stDownloadButton > button::before {
+            content: "";
+            display: inline-block;
+            width: 22px;
+            height: 22px;
+            flex: 0 0 22px;
+            background-image: url("https://img.icons8.com/?size=100&id=13654&format=png&color=000000");
+            background-repeat: no-repeat;
+            background-position: center;
+            background-size: contain;
         }
 
         div.stDownloadButton > button p {
