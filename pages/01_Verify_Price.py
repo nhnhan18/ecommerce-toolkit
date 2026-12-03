@@ -319,23 +319,31 @@ def render_master_management(settings, brand_label):
 github_settings = get_github_settings()
 
 
+
 # ==========================================
 # 02. INPUT
 # ==========================================
 
-top_brand_col, top_environment_col, top_date_col = st.columns([1, 1, 1.8])
-with top_brand_col:
-    brand_label = st.selectbox("Brand", list(BRANDS.keys()), index=0)
-    brand = BRANDS[brand_label]["code"]
-with top_environment_col:
+# Row 1: Brand
+brand_label = st.selectbox(
+    "Brand",
+    list(BRANDS.keys()),
+    index=0
+)
+brand = BRANDS[brand_label]["code"]
+
+# Row 2: Environment + Site Date
+left_col, right_col = st.columns(2)
+
+with left_col:
     environment = st.selectbox(
         "Environment",
         ["Staging", "Production"],
         index=0
     )
 
-if environment == "Staging":
-    with top_date_col:
+with right_col:
+    if environment == "Staging":
         date_col, time_col = st.columns([1, 0.8])
         today_vn = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date()
 
@@ -343,31 +351,39 @@ if environment == "Staging":
             selected_date = st.date_input(
                 "Site Date",
                 value=today_vn,
-                format="YYYY-MM-DD",
+                format="YYYY-MM-DD"
             )
 
         with time_col:
             selected_time = st.time_input(
                 "Time",
                 value=time(0, 0),
-                label_visibility="hidden",
+                label_visibility="hidden"
             )
 
-    site_date = datetime.combine(
-        selected_date,
-        selected_time,
-    ).strftime("%Y%m%d%H%M")
-else:
-    site_date = None
+        site_date = datetime.combine(
+            selected_date,
+            selected_time,
+        ).strftime("%Y%m%d%H%M")
+    else:
+        site_date = None
 
+# Row 3: Price File + Inventory File
 price_file_col, master_file_col = st.columns(2)
+
 with price_file_col:
     price_file = st.file_uploader(
         "Upload Price File (Optional)",
         type=["xlsx", "xls", "txt", "csv"]
     )
+
 with master_file_col:
-    master_files = render_master_management(github_settings, brand_label)
+    master_files = render_master_management(
+        github_settings,
+        brand_label
+    )
+
+selected_master = master_files.get(brand)
 
 selected_master = master_files.get(brand)
 
