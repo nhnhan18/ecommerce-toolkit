@@ -320,28 +320,38 @@ github_settings = get_github_settings()
 
 
 
+
 # ==========================================
 # 02. INPUT
 # ==========================================
 
-# Row 1: Brand
-brand_label = st.selectbox(
-    "Brand",
-    list(BRANDS.keys()),
-    index=0
-)
-brand = BRANDS[brand_label]["code"]
-
-# Row 2: Environment + Site Date
 left_col, right_col = st.columns(2)
 
+# LEFT: Brand + Environment
 with left_col:
-    environment = st.selectbox(
-        "Environment",
-        ["Staging", "Production"],
-        index=0
+    brand_col, environment_col = st.columns([1, 1])
+
+    with brand_col:
+        brand_label = st.selectbox(
+            "Brand",
+            list(BRANDS.keys()),
+            index=0
+        )
+        brand = BRANDS[brand_label]["code"]
+
+    with environment_col:
+        environment = st.selectbox(
+            "Environment",
+            ["Staging", "Production"],
+            index=0
+        )
+
+    price_file = st.file_uploader(
+        "Upload Price File (Optional)",
+        type=["xlsx", "xls", "txt", "csv"]
     )
 
+# RIGHT: Site Date + Inventory File
 with right_col:
     if environment == "Staging":
         date_col, time_col = st.columns([1, 0.8])
@@ -368,16 +378,6 @@ with right_col:
     else:
         site_date = None
 
-# Row 3: Price File + Inventory File
-price_file_col, master_file_col = st.columns(2)
-
-with price_file_col:
-    price_file = st.file_uploader(
-        "Upload Price File (Optional)",
-        type=["xlsx", "xls", "txt", "csv"]
-    )
-
-with master_file_col:
     master_files = render_master_management(
         github_settings,
         brand_label
@@ -385,7 +385,11 @@ with master_file_col:
 
 selected_master = master_files.get(brand)
 
-selected_master = master_files.get(brand)
+# ==========================================
+# 03. SKU INPUT
+# ==========================================
+
+sku_input_col, sku_preview_col = st.columns(2)
 
 sku_input_col, sku_preview_col = st.columns(2)
 with sku_input_col:
