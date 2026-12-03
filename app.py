@@ -9,10 +9,13 @@ st.set_page_config(
 
 apply_global_styles()
 
-st.title("🛍️ E-commerce Toolkit")
+verify_price = st.Page(
+    "pages/01_Verify_Price.py",
+    title="Verify Price",
+    default=True
+)
 
-st.markdown("""
-Welcome to E-commerce Toolkit.
-
-Select a tool from the sidebar to get started.
-""")
+st.navigation(
+    [verify_price],
+    position="sidebar"
+).run()
