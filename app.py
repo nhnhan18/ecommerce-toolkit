@@ -15,7 +15,13 @@ verify_price = st.Page(
     default=True
 )
 
+best_seller = st.Page(
+    "pages/04_Best_Seller.py",
+    title="Best Seller",
+    icon="🏆"
+)
+
 st.navigation(
-    [verify_price],
+    [verify_price, best_seller],
     position="sidebar"
 ).run()
