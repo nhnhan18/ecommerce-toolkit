@@ -1,12 +1,8 @@
+import re
 from bs4 import BeautifulSoup
 
 
 def extract_price(element):
-    """
-    Extract numeric price from a BeautifulSoup element.
-    Return None when no valid price is found.
-    """
-
     if not element:
         return None
 
@@ -18,36 +14,22 @@ def extract_price(element):
         .replace(",", "")
     )
 
-    import re
+    digits = re.sub(r"[^\d]", "", text)
 
-    digits = re.sub(
-        r"[^\d]",
-        "",
-        text
-    )
-
-    if not digits:
-        return None
-
-    return int(digits)
+    return int(digits) if digits else None
 
 
 def extract_pd_prices(html):
     """
-    Extract original price and sale price from PD product HTML.
+    Extract PD Full Price and Current Price.
 
-    PD selectors:
-    - Full Price:
-      .strike-through .value.pd-vn-price_formatting
+    Regular price:
+        Full Price = sales
+        Current Price = meta price
 
-    - Current Price:
-      .sales.sales-discount.pd-vn-price_formatting
-
-    - Fallback:
-      meta[itemprop="price"] for Current Price only
-
-    Returns:
-        original_price, sale_price
+    Sale price:
+        Full Price = strike-through value
+        Current Price = sales-discount
     """
 
     soup = BeautifulSoup(
@@ -56,51 +38,59 @@ def extract_pd_prices(html):
     )
 
     # ----------------------------------
-    # Full Price
-    # ----------------------------------
-
-    original_span = soup.select_one(
-        ".strike-through .value.pd-vn-price_formatting"
-    )
-
-    original_price = extract_price(
-        original_span
-    )
-
-    # ----------------------------------
-    # Current Price
+    # Detect sale price
     # ----------------------------------
 
     sale_span = soup.select_one(
         ".sales.sales-discount.pd-vn-price_formatting"
     )
 
-    sale_price = extract_price(
-        sale_span
-    )
-
     # ----------------------------------
-    # Fallback Meta Price
+    # Sale product
     # ----------------------------------
 
-    if sale_price is None:
+    if sale_span:
 
-        meta_price = soup.find(
-            "meta",
-            itemprop="price"
+        original_span = soup.select_one(
+            ".strike-through .value.pd-vn-price_formatting"
         )
 
-        if (
-            meta_price
-            and meta_price.get("content")
-        ):
+        full_price = extract_price(
+            original_span
+        )
 
-            try:
-                sale_price = int(
-                    float(meta_price["content"])
-                )
+        current_price = extract_price(
+            sale_span
+        )
 
-            except (TypeError, ValueError):
-                pass
+    # ----------------------------------
+    # Regular-price product
+    # ----------------------------------
 
-    return original_price, sale_price
+    else:
+
+        regular_span = soup.select_one(
+            ".sales.pd-vn-price_formatting"
+        )
+
+        regular_price = extract_price(
+            regular_span
+        )
+
+        meta_price = soup.select_one(
+            'meta[itemprop="price"]'
+        )
+
+        try:
+            meta_value = (
+                int(float(meta_price["content"]))
+                if meta_price and meta_price.get("content")
+                else None
+            )
+        except (TypeError, ValueError):
+            meta_value = None
+
+        full_price = regular_price
+        current_price = meta_value
+
+    return full_price, current_price
