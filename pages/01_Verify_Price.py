@@ -849,6 +849,7 @@ def scrape_skus(
     # Checkpoint identity includes the exact SKU list
     # and run configuration.
     checkpoint_payload = "\n".join([
+        "scraper_version_20261210_pd_price_fix",
         str(selected_environment),
         str(selected_brand),
         str(selected_site_date or ""),
