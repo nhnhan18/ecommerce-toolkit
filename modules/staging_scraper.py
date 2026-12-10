@@ -214,6 +214,42 @@ def get_staging_price(
                 url,
                 f"HTTP {response.status_code}"
             )
+        
+        from bs4 import BeautifulSoup
+        
+        # DEBUG: Check actual staging HTML
+        soup = BeautifulSoup(response.content, "html.parser")
+        
+        print("========== STAGING DEBUG ==========")
+        print("Brand:", brand)
+        print("SKU:", sku)
+        print("URL:", response.url)
+        print("Status:", response.status_code)
+        print("HTML length:", len(response.content))
+        print("Page title:", soup.title.get_text(strip=True) if soup.title else "No title")
+        
+        print(
+            "CK Full Price element:",
+            soup.select_one(
+                ".strike-through .value.ck-vnm-price_formatting"
+            )
+        )
+        
+        print(
+            "CK Special Price element:",
+            soup.select_one(
+                ".price-discount .sales.ck-vnm-price_formatting"
+            )
+        )
+        
+        print(
+            "CK Regular Price element:",
+            soup.select_one(
+                ".prices .sales.ck-vnm-price_formatting"
+            )
+        )
+        
+        print("===================================")
 
         # Brand-specific extraction
         if brand == "CK":
