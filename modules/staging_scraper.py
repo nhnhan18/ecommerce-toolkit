@@ -1,13 +1,12 @@
-
-import re
 import threading
-
 import requests
 
-from bs4 import BeautifulSoup
 from requests.auth import HTTPBasicAuth
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+from modules.ck_staging_scraper import extract_ck_prices
+from modules.pd_staging_scraper import extract_pd_prices
 
 
 # ==========================================
@@ -25,7 +24,10 @@ def get_session(username, password):
     a requests.Session across concurrent workers.
     """
 
-    session_key = (username, password)
+    session_key = (
+        username,
+        password
+    )
 
     current_key = getattr(
         _thread_local,
@@ -33,7 +35,10 @@ def get_session(username, password):
         None
     )
 
-    # Reuse the existing session only when credentials match.
+    # ----------------------------------
+    # Reuse existing session
+    # ----------------------------------
+
     if (
         hasattr(_thread_local, "session")
         and current_key == session_key
@@ -101,110 +106,69 @@ def get_session(username, password):
 
 
 # ==========================================
-# 02. PRICE EXTRACTION HELPERS
+# 02. BRAND CONFIGURATION
 # ==========================================
 
-def extract_price(span):
-    """
-    Extract numeric price from a BeautifulSoup element.
-    Return None when no valid price is found.
-    """
-
-    if not span:
-        return None
-
-    text = span.get_text(strip=True)
-
-    text = (
-        text
-        .replace("\xa0", "")
-        .replace(",", "")
-    )
-
-    digits = re.sub(
-        r"[^\d]",
-        "",
-        text
-    )
-
-    if not digits:
-        return None
-
-    return int(digits)
-
-
-def extract_prices(html):
-    """
-    Extract original price and sale price from product HTML.
-    """
-
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
-    )
-
-    # ----------------------------------
-    # Sale price
-    # ----------------------------------
-
-    sales_span = soup.find(
-        "span",
-        class_=re.compile(
-            r"sales.*ck-vnm-price_formatting"
-        )
-    )
-
-    sale_price = extract_price(
-        sales_span
-    )
-
-    # ----------------------------------
-    # Original price
-    # ----------------------------------
-
-    strike_span = soup.find(
-        "span",
-        class_=re.compile(
-            r"value.*ck-vnm-price_formatting"
-        )
-    )
-
-    original_price = extract_price(
-        strike_span
-    )
-
-    # ----------------------------------
-    # Fallback meta price
-    # ----------------------------------
-
-    if not original_price and not sale_price:
-
-        meta_price = soup.find(
-            "meta",
-            itemprop="price"
-        )
-
-        if (
-            meta_price
-            and meta_price.get("content")
-        ):
-
-            try:
-                meta_value = int(
-                    float(meta_price["content"])
-                )
-
-                original_price = meta_value
-                sale_price = meta_value
-
-            except (TypeError, ValueError):
-                pass
-
-    return original_price, sale_price
+BRAND_URLS = {
+    "CK": "https://stag.charleskeith.com/vn/",
+    "PD": "https://stag.charleskeith.com/vnp/",
+}
 
 
 # ==========================================
-# 03. STAGING PRICE SCRAPER
+# 03. ERROR RESPONSE
+# ==========================================
+
+def create_error_result(
+    sku,
+    url,
+    error_message
+):
+    """
+    Return standardized error result.
+    """
+
+    return {
+        "SKU": sku,
+        "Staging Full Price": None,
+        "Staging Current Price": None,
+        "Discount (%)": None,
+        "Retrieval Error": error_message,
+        "URL": url,
+    }
+
+
+# ==========================================
+# 04. DISCOUNT CALCULATION
+# ==========================================
+
+def calculate_discount(
+    full_price,
+    current_price
+):
+    """
+    Calculate discount percentage.
+    """
+
+    if (
+        full_price is not None
+        and current_price is not None
+        and full_price > 0
+    ):
+
+        discount_value = round(
+            100 * (
+                full_price - current_price
+            ) / full_price
+        )
+
+        return f"{discount_value}%"
+
+    return None
+
+
+# ==========================================
+# 05. STAGING PRICE SCRAPER
 # ==========================================
 
 def get_staging_price(
@@ -217,6 +181,10 @@ def get_staging_price(
     """
     Retrieve product prices from Staging.
 
+    Supported brands:
+        CK
+        PD
+
     Returns:
         SKU
         Staging Full Price
@@ -226,17 +194,23 @@ def get_staging_price(
         URL
     """
 
-    brand_urls = {
-        "CK": "https://stag.charleskeith.com/vn/",
-        "PD": "https://stag.charleskeith.com/vnp/",
-    }
+    brand = str(brand).strip().upper()
 
-    base_url = brand_urls.get(brand)
+    # ----------------------------------
+    # Validate brand
+    # ----------------------------------
+
+    base_url = BRAND_URLS.get(brand)
 
     if not base_url:
+
         raise ValueError(
             f"Unsupported brand: {brand}"
         )
+
+    # ----------------------------------
+    # Build product URL
+    # ----------------------------------
 
     url = (
         f"{base_url}{sku}.html"
@@ -265,81 +239,88 @@ def get_staging_price(
 
         if response.status_code == 401:
 
-            return {
-                "SKU": sku,
-                "Staging Full Price": None,
-                "Staging Current Price": None,
-                "Discount (%)": None,
-                "Retrieval Error": "401 Unauthorized",
-                "URL": url,
-            }
+            return create_error_result(
+                sku,
+                url,
+                "401 Unauthorized"
+            )
 
         if response.status_code != 200:
 
-            return {
-                "SKU": sku,
-                "Staging Full Price": None,
-                "Staging Current Price": None,
-                "Discount (%)": None,
-                "Retrieval Error": (
-                    f"HTTP {response.status_code}"
-                ),
-                "URL": url,
-            }
+            return create_error_result(
+                sku,
+                url,
+                f"HTTP {response.status_code}"
+            )
 
         # ----------------------------------
-        # Extract prices
+        # Brand-specific price extraction
         # ----------------------------------
 
-        original_price, sale_price = extract_prices(
-            response.content
-        )
+        if brand == "CK":
 
-        # ----------------------------------
-        # Determine Full Price / Current Price
-        # ----------------------------------
+            original_price, sale_price = (
+                extract_ck_prices(
+                    response.content
+                )
+            )
 
-        if original_price and sale_price:
+            # Preserve existing CK fallback logic
+            if (
+                original_price is not None
+                and sale_price is not None
+            ):
 
+                full_price = original_price
+                current_price = sale_price
+
+            elif original_price is not None:
+
+                full_price = original_price
+                current_price = original_price
+
+            elif sale_price is not None:
+
+                full_price = sale_price
+                current_price = sale_price
+
+            else:
+
+                full_price = None
+                current_price = None
+
+        elif brand == "PD":
+
+            original_price, sale_price = (
+                extract_pd_prices(
+                    response.content
+                )
+            )
+
+            # PD uses independent price mapping
             full_price = original_price
-            current_price = sale_price
-
-        elif original_price:
-
-            full_price = original_price
-            current_price = original_price
-
-        elif sale_price:
-
-            full_price = sale_price
             current_price = sale_price
 
         else:
 
-            full_price = None
-            current_price = None
+            return create_error_result(
+                sku,
+                url,
+                f"Unsupported brand: {brand}"
+            )
 
         # ----------------------------------
         # Calculate discount
         # ----------------------------------
 
-        if (
-            full_price is not None
-            and current_price is not None
-            and full_price > 0
-        ):
+        discount = calculate_discount(
+            full_price,
+            current_price
+        )
 
-            discount_value = round(
-                100 * (
-                    full_price - current_price
-                ) / full_price
-            )
-
-            discount = f"{discount_value}%"
-
-        else:
-
-            discount = None
+        # ----------------------------------
+        # Return result
+        # ----------------------------------
 
         return {
             "SKU": sku,
@@ -350,35 +331,30 @@ def get_staging_price(
             "URL": url,
         }
 
+    # ==================================
+    # ERROR HANDLING
+    # ==================================
+
     except requests.exceptions.Timeout as exc:
 
-        return {
-            "SKU": sku,
-            "Staging Full Price": None,
-            "Staging Current Price": None,
-            "Discount (%)": None,
-            "Retrieval Error": f"Timeout: {str(exc)}",
-            "URL": url,
-        }
+        return create_error_result(
+            sku,
+            url,
+            f"Timeout: {str(exc)}"
+        )
 
     except requests.exceptions.ConnectionError as exc:
 
-        return {
-            "SKU": sku,
-            "Staging Full Price": None,
-            "Staging Current Price": None,
-            "Discount (%)": None,
-            "Retrieval Error": f"Connection Error: {str(exc)}",
-            "URL": url,
-        }
+        return create_error_result(
+            sku,
+            url,
+            f"Connection Error: {str(exc)}"
+        )
 
     except Exception as exc:
 
-        return {
-            "SKU": sku,
-            "Staging Full Price": None,
-            "Staging Current Price": None,
-            "Discount (%)": None,
-            "Retrieval Error": str(exc),
-            "URL": url,
-        }
+        return create_error_result(
+            sku,
+            url,
+            str(exc)
+        )
