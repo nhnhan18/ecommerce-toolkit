@@ -1,161 +1,190 @@
 
-import re
+import threading
+import requests
 
-from bs4 import BeautifulSoup
+from requests.auth import HTTPBasicAuth
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
-
-# ==========================================
-# 01. COMMON PRICE EXTRACTION
-# ==========================================
-
-def extract_price(element):
-    """
-    Extract numeric price from a BeautifulSoup element.
-
-    Return None when no valid price is found.
-    """
-
-    if not element:
-        return None
-
-    text = element.get_text(
-        strip=True
-    )
-
-    text = (
-        text
-        .replace("\xa0", "")
-        .replace(",", "")
-    )
-
-    digits = re.sub(
-        r"[^\d]",
-        "",
-        text
-    )
-
-    if not digits:
-        return None
-
-    return int(digits)
+from modules.ck_staging_scraper import extract_ck_prices
+from modules.pd_staging_scraper import extract_pd_prices
 
 
 # ==========================================
-# 02. META PRICE FALLBACK
+# 01. THREAD-LOCAL SESSION
 # ==========================================
 
-def extract_meta_price(soup):
+_thread_local = threading.local()
+
+
+def get_session(username, password):
     """
-    Extract price from meta itemprop='price'.
-    """
+    Reuse HTTP connections within each worker thread.
 
-    meta_price = soup.find(
-        "meta",
-        itemprop="price"
-    )
-
-    if (
-        not meta_price
-        or not meta_price.get("content")
-    ):
-        return None
-
-    try:
-        return int(
-            float(meta_price["content"])
-        )
-
-    except (TypeError, ValueError):
-        return None
-
-
-# ==========================================
-# 03. CK PRICE EXTRACTION
-# ==========================================
-
-def extract_ck_prices(html):
-    """
-    Extract original price and current price from CK HTML.
-
-    Sale product:
-    - Full Price:
-      .strike-through .value.ck-vnm-price_formatting
-
-    - Current Price:
-      .price-discount .sales.ck-vnm-price_formatting
-
-    Regular product:
-    - Current Price:
-      .prices .sales.ck-vnm-price_formatting
-
-    Returns:
-        original_price, sale_price
+    Each thread owns its own Session to avoid sharing
+    a requests.Session across concurrent workers.
     """
 
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
+    session_key = (
+        username,
+        password
+    )
+
+    current_key = getattr(
+        _thread_local,
+        "session_key",
+        None
     )
 
     # ----------------------------------
-    # Full Price
-    # ----------------------------------
-
-    original_span = soup.select_one(
-        ".strike-through .value.ck-vnm-price_formatting"
-    )
-
-    original_price = extract_price(
-        original_span
-    )
-
-    # ----------------------------------
-    # Current / Special Price
-    # ----------------------------------
-
-    sale_span = soup.select_one(
-        ".price-discount .sales.ck-vnm-price_formatting"
-    )
-
-    sale_price = extract_price(
-        sale_span
-    )
-
-    # ----------------------------------
-    # Regular Price
-    # ----------------------------------
-
-    if sale_price is None:
-
-        regular_span = soup.select_one(
-            ".prices .sales.ck-vnm-price_formatting"
-        )
-
-        regular_price = extract_price(
-            regular_span
-        )
-
-        if regular_price is not None:
-            sale_price = regular_price
-
-    # ----------------------------------
-    # Meta Price Fallback
+    # Reuse existing session
     # ----------------------------------
 
     if (
-        original_price is None
-        and sale_price is None
+        hasattr(_thread_local, "session")
+        and current_key == session_key
+    ):
+        return _thread_local.session
+
+    # ----------------------------------
+    # Create new session
+    # ----------------------------------
+
+    # Close previous session if credentials changed
+    old_session = getattr(
+        _thread_local,
+        "session",
+        None
+    )
+
+    if old_session:
+        old_session.close()
+
+    session = requests.Session()
+
+    session.auth = HTTPBasicAuth(
+        username,
+        password
+    )
+
+    session.headers.update({
+        "User-Agent": "Mozilla/5.0",
+        "Accept": (
+            "text/html,application/xhtml+xml,"
+            "application/xml;q=0.9,*/*;q=0.8"
+        ),
+        "Connection": "keep-alive",
+    })
+
+    # ----------------------------------
+    # Retry configuration
+    # ----------------------------------
+
+    retry_strategy = Retry(
+        total=2,
+        connect=2,
+        read=2,
+        status=2,
+        backoff_factor=0.5,
+        status_forcelist=[
+            429,
+            500,
+            502,
+            503,
+            504,
+        ],
+        allowed_methods=frozenset(["GET"]),
+        respect_retry_after_header=True,
+        raise_on_status=False,
+    )
+
+    adapter = HTTPAdapter(
+        max_retries=retry_strategy,
+        pool_connections=10,
+        pool_maxsize=10,
+    )
+
+    session.mount(
+        "https://",
+        adapter
+    )
+
+    session.mount(
+        "http://",
+        adapter
+    )
+
+    _thread_local.session = session
+    _thread_local.session_key = session_key
+
+    return session
+
+
+# ==========================================
+# 02. BRAND CONFIGURATION
+# ==========================================
+
+BRAND_URLS = {
+    "CK": "https://stag.charleskeith.com/vn/",
+    "PD": "https://stag.charleskeith.com/vnp/",
+}
+
+
+# ==========================================
+# 03. ERROR RESPONSE
+# ==========================================
+
+def create_error_result(
+    sku,
+    url,
+    error_message
+):
+    """
+    Return standardized error result.
+    """
+
+    return {
+        "SKU": sku,
+        "Staging Full Price": None,
+        "Staging Current Price": None,
+        "Discount (%)": None,
+        "Retrieval Error": str(error_message),
+        "URL": url,
+    }
+
+
+# ==========================================
+# 04. DISCOUNT CALCULATION
+# ==========================================
+
+def calculate_discount(
+    full_price,
+    current_price
+):
+    """
+    Calculate discount percentage.
+    """
+
+    if (
+        full_price is not None
+        and current_price is not None
+        and full_price > 0
     ):
 
-        meta_price = extract_meta_price(
-            soup
+        discount_value = round(
+            100 * (
+                full_price - current_price
+            ) / full_price
         )
 
-        if meta_price is not None:
-            original_price = meta_price
-            sale_price = meta_price
+        return f"{discount_value}%"
 
-    return original_price, sale_price
+    return None
+
+
+# ==========================================
+# 05. STAGING PRICE SCRAPER
+# ==========================================
 
 def get_staging_price(
     sku,
@@ -170,26 +199,45 @@ def get_staging_price(
     Supported brands:
         CK
         PD
+
+    Returns:
+        SKU
+        Staging Full Price
+        Staging Current Price
+        Discount (%)
+        Retrieval Error
+        URL
     """
 
     brand = str(brand).strip().upper()
 
+    # ----------------------------------
     # Validate brand
+    # ----------------------------------
+
     base_url = BRAND_URLS.get(brand)
 
     if not base_url:
+
         raise ValueError(
             f"Unsupported brand: {brand}"
         )
 
+    # ----------------------------------
     # Build product URL
+    # ----------------------------------
+
     url = (
         f"{base_url}{sku}.html"
         f"?__siteDate={site_date}"
     )
 
     try:
-        # Get authenticated session
+
+        # ----------------------------------
+        # Request product page
+        # ----------------------------------
+
         session = get_session(
             username,
             password
@@ -200,96 +248,119 @@ def get_staging_price(
             timeout=(10, 25),
         )
 
+        actual_url = response.url
+
+        # ----------------------------------
         # Handle HTTP status
+        # ----------------------------------
+
         if response.status_code == 401:
+
             return create_error_result(
                 sku,
-                url,
+                actual_url,
                 "401 Unauthorized"
             )
 
         if response.status_code != 200:
+
             return create_error_result(
                 sku,
-                url,
+                actual_url,
                 f"HTTP {response.status_code}"
             )
-        
-        from bs4 import BeautifulSoup
-        
-        # DEBUG: Check actual staging HTML
-        soup = BeautifulSoup(response.content, "html.parser")
-        
+
+        # ----------------------------------
+        # Debug information
+        # ----------------------------------
+
         print("========== STAGING DEBUG ==========")
         print("Brand:", brand)
         print("SKU:", sku)
-        print("URL:", response.url)
+        print("Requested URL:", url)
+        print("Actual URL:", actual_url)
         print("Status:", response.status_code)
         print("HTML length:", len(response.content))
-        print("Page title:", soup.title.get_text(strip=True) if soup.title else "No title")
-        
-        print(
-            "CK Full Price element:",
-            soup.select_one(
-                ".strike-through .value.ck-vnm-price_formatting"
-            )
-        )
-        
-        print(
-            "CK Special Price element:",
-            soup.select_one(
-                ".price-discount .sales.ck-vnm-price_formatting"
-            )
-        )
-        
-        print(
-            "CK Regular Price element:",
-            soup.select_one(
-                ".prices .sales.ck-vnm-price_formatting"
-            )
-        )
-        
-        print("===================================")
 
-        # Brand-specific extraction
+        # ----------------------------------
+        # Brand-specific price extraction
+        # ----------------------------------
+
         if brand == "CK":
-            original_price, sale_price = extract_ck_prices(
-                response.content
+
+            original_price, sale_price = (
+                extract_ck_prices(
+                    response.content
+                )
             )
 
-            # Preserve CK price mapping
+            print("CK Original Price:", original_price)
+            print("CK Sale Price:", sale_price)
+
+            # Preserve existing CK fallback logic
             if (
                 original_price is not None
                 and sale_price is not None
             ):
+
                 full_price = original_price
                 current_price = sale_price
 
             elif original_price is not None:
+
                 full_price = original_price
                 current_price = original_price
 
             elif sale_price is not None:
+
                 full_price = sale_price
                 current_price = sale_price
 
             else:
+
                 full_price = None
                 current_price = None
 
         elif brand == "PD":
-            original_price, sale_price = extract_pd_prices(
-                response.content
+
+            original_price, sale_price = (
+                extract_pd_prices(
+                    response.content
+                )
             )
 
+            print("PD Original Price:", original_price)
+            print("PD Sale Price:", sale_price)
+
+            # PD uses independent price mapping
             full_price = original_price
             current_price = sale_price
 
+        else:
+
+            return create_error_result(
+                sku,
+                actual_url,
+                f"Unsupported brand: {brand}"
+            )
+
+        # ----------------------------------
         # Calculate discount
+        # ----------------------------------
+
         discount = calculate_discount(
             full_price,
             current_price
         )
+
+        print("Full Price:", full_price)
+        print("Current Price:", current_price)
+        print("Discount:", discount)
+        print("===================================")
+
+        # ----------------------------------
+        # Return result
+        # ----------------------------------
 
         return {
             "SKU": sku,
@@ -297,10 +368,15 @@ def get_staging_price(
             "Staging Current Price": current_price,
             "Discount (%)": discount,
             "Retrieval Error": "",
-            "URL": url,
+            "URL": actual_url,
         }
 
+    # ==================================
+    # ERROR HANDLING
+    # ==================================
+
     except requests.exceptions.Timeout as exc:
+
         return create_error_result(
             sku,
             url,
@@ -308,13 +384,23 @@ def get_staging_price(
         )
 
     except requests.exceptions.ConnectionError as exc:
+
         return create_error_result(
             sku,
             url,
             f"Connection Error: {str(exc)}"
         )
 
+    except requests.exceptions.RequestException as exc:
+
+        return create_error_result(
+            sku,
+            url,
+            f"Request Error: {str(exc)}"
+        )
+
     except Exception as exc:
+
         return create_error_result(
             sku,
             url,
