@@ -156,3 +156,131 @@ def extract_ck_prices(html):
             sale_price = meta_price
 
     return original_price, sale_price
+
+def get_staging_price(
+    sku,
+    site_date,
+    username,
+    password,
+    brand="CK",
+):
+    """
+    Retrieve product prices from Staging.
+
+    Supported brands:
+        CK
+        PD
+    """
+
+    brand = str(brand).strip().upper()
+
+    # Validate brand
+    base_url = BRAND_URLS.get(brand)
+
+    if not base_url:
+        raise ValueError(
+            f"Unsupported brand: {brand}"
+        )
+
+    # Build product URL
+    url = (
+        f"{base_url}{sku}.html"
+        f"?__siteDate={site_date}"
+    )
+
+    try:
+        # Get authenticated session
+        session = get_session(
+            username,
+            password
+        )
+
+        response = session.get(
+            url,
+            timeout=(10, 25),
+        )
+
+        # Handle HTTP status
+        if response.status_code == 401:
+            return create_error_result(
+                sku,
+                url,
+                "401 Unauthorized"
+            )
+
+        if response.status_code != 200:
+            return create_error_result(
+                sku,
+                url,
+                f"HTTP {response.status_code}"
+            )
+
+        # Brand-specific extraction
+        if brand == "CK":
+            original_price, sale_price = extract_ck_prices(
+                response.content
+            )
+
+            # Preserve CK price mapping
+            if (
+                original_price is not None
+                and sale_price is not None
+            ):
+                full_price = original_price
+                current_price = sale_price
+
+            elif original_price is not None:
+                full_price = original_price
+                current_price = original_price
+
+            elif sale_price is not None:
+                full_price = sale_price
+                current_price = sale_price
+
+            else:
+                full_price = None
+                current_price = None
+
+        elif brand == "PD":
+            original_price, sale_price = extract_pd_prices(
+                response.content
+            )
+
+            full_price = original_price
+            current_price = sale_price
+
+        # Calculate discount
+        discount = calculate_discount(
+            full_price,
+            current_price
+        )
+
+        return {
+            "SKU": sku,
+            "Staging Full Price": full_price,
+            "Staging Current Price": current_price,
+            "Discount (%)": discount,
+            "Retrieval Error": "",
+            "URL": url,
+        }
+
+    except requests.exceptions.Timeout as exc:
+        return create_error_result(
+            sku,
+            url,
+            f"Timeout: {str(exc)}"
+        )
+
+    except requests.exceptions.ConnectionError as exc:
+        return create_error_result(
+            sku,
+            url,
+            f"Connection Error: {str(exc)}"
+        )
+
+    except Exception as exc:
+        return create_error_result(
+            sku,
+            url,
+            str(exc)
+        )
