@@ -132,7 +132,7 @@ if "best_seller_sales" in st.session_state:
 
     if inventory is not None:
         st.subheader("Output 2 – Inventory Mapping")
-        visible_inventory = inventory[inventory["Cate"].isin(selected_categories)].copy()
+        visible_inventory = inventory.copy() if not selected_categories else inventory[inventory["Cate"].isin(selected_categories)].copy()
         st.caption("Stock = tổng ATS của tất cả size thuộc cùng SKU_VG (một dòng cho mỗi màu).")
         st.dataframe(visible_inventory, use_container_width=True, hide_index=True)
         st.download_button(
