@@ -1,3 +1,6 @@
+import io
+from pathlib import Path
+
 import streamlit as st
 
 from modules.ui import apply_dashboard_style, apply_global_styles
@@ -25,7 +28,7 @@ left, right = st.columns(2)
 with left:
     meos_file = st.file_uploader("Input 1 – MEOS Data", type=["xlsx", "xls"], key="bs_meos")
 with right:
-    inventory_file = st.file_uploader("Input 2 – Inventory File", type=["csv", "xlsx", "xls"], key="bs_inventory")
+    inventory_file = st.file_uploader("Input 2 – Inventory File (optional)", type=["csv", "xlsx", "xls"], key="bs_inventory")
 
 meos_preview = None
 inventory_preview = None
@@ -76,10 +79,10 @@ with d1:
 with d2:
     sort_by = st.selectbox("Sort by", ["Total Qty", "Total Revenue"])
 
-run = st.button("Generate Output 1 + Output 2", type="primary", use_container_width=True)
+run = st.button("Generate Best Seller", type="primary", use_container_width=True)
 if run:
-    if meos_preview is None or inventory_preview is None:
-        st.error("Please upload both MEOS Data and Inventory File.")
+    if meos_preview is None:
+        st.error("Please upload MEOS Data.")
     else:
         try:
             mapping, mapping_source = load_category_mapping(category_override)
@@ -95,9 +98,11 @@ if run:
             elif sort_by in sales.columns:
                 sales = sales.sort_values(["Cate", sort_by], ascending=[True, False]).reset_index(drop=True)
 
-            inventory = build_inventory_mapping(sales, inventory_preview)
             st.session_state["best_seller_sales"] = sales
-            st.session_state["best_seller_inventory"] = inventory
+            if inventory_preview is not None:
+                st.session_state["best_seller_inventory"] = build_inventory_mapping(sales, inventory_preview)
+            else:
+                st.session_state.pop("best_seller_inventory", None)
             st.session_state["best_seller_mapping_source"] = mapping_source
             st.success(f"Processing completed · Category reference: {mapping_source}")
         except Exception as exc:
@@ -105,12 +110,17 @@ if run:
 
 if "best_seller_sales" in st.session_state:
     sales = st.session_state["best_seller_sales"]
-    inventory = st.session_state["best_seller_inventory"]
+    inventory = st.session_state.get("best_seller_inventory")
     st.divider()
     st.subheader("Output 1 – Sales Pivot")
     categories = sorted(sales["Cate"].dropna().astype(str).unique().tolist())
-    selected_categories = st.multiselect("Filter Category", categories, default=categories, key="bs_cate_filter")
-    visible_sales = sales[sales["Cate"].isin(selected_categories)].copy()
+    try:
+        from streamlit_sortables import sort_items
+        ordered_categories = sort_items(categories, direction="vertical", key="bs_category_order")
+    except Exception:
+        ordered_categories = categories
+    selected_categories = st.multiselect("Filter Category (empty = All)", ordered_categories, default=[], key="bs_cate_filter")
+    visible_sales = sales.copy() if not selected_categories else sales[sales["Cate"].isin(selected_categories)].copy()
     st.metric("Styles", f"{visible_sales['Style Code'].nunique():,}")
     st.dataframe(visible_sales, use_container_width=True, hide_index=True)
     st.download_button(
