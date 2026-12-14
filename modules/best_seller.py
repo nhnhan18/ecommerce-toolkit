@@ -378,7 +378,7 @@ def generate_best_seller_workbook(template_file, output_df, top_n=5, fx_rate=196
             image_url = manual_url if manual_url.startswith("http") else special.get(key, "")
             if not image_url and launch and color_name:
                 # Color code is looked up by SAP/short code via the inventory suffix.
-                code = str(row.get("_color", "")).strip()
+                code = str(row.get("_image_code", "")).strip()
                 image_url = f"{base_url}{launch[-2:]}-{launch[:2]}-{article}-{code}-1.jpg"
             if image_url:
                 ws.cell(r, 4).hyperlink = image_url
