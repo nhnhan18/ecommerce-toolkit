@@ -86,7 +86,7 @@ def load_category_mapping(uploaded_override=None):
 
 
 def _style_prefix(style):
-    match = re.match(r"^([A-Z]+\\d+)", str(style).strip().upper())
+    match = re.match(r"^([A-Z]+\d+)", str(style).strip().upper())
     return match.group(1) if match else ""
 
 
