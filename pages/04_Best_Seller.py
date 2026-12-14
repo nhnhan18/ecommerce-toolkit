@@ -11,6 +11,28 @@ from modules.best_seller import (
 )
 
 st.set_page_config(page_title="Best Seller - CKVN", page_icon="🏆", layout="wide")
+@st.cache_data(show_spinner=False)
+def cached_read_meos(raw_bytes):
+    return read_meos(io.BytesIO(raw_bytes))
+
+@st.cache_data(show_spinner=False)
+def cached_read_inventory(raw_bytes, filename):
+    uploaded = type("Uploaded", (), {"name": filename, "getvalue": lambda self: raw_bytes})()
+    return read_inventory(uploaded)
+
+@st.cache_data(show_spinner=False)
+def cached_read_colour(raw_bytes):
+    return read_colour_convert(io.BytesIO(raw_bytes))
+
+@st.cache_data(show_spinner=False)
+def cached_excel_export(df, sheet_name):
+    return dataframe_to_excel(df, sheet_name)
+
+@st.cache_data(show_spinner=False)
+def cached_template_info(raw_bytes):
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    return [{"Sheet": ws.title, "Rows": max(ws.max_row - 2, 0), "Columns": ws.max_column} for ws in wb.worksheets]
 apply_dashboard_style()
 apply_global_styles()
 
@@ -35,12 +57,12 @@ inventory_preview = None
 
 if meos_file:
     try:
-        meos_preview, selected_sheet = read_meos(meos_file)
+        meos_preview, selected_sheet = cached_read_meos(meos_file.getvalue())
         with st.expander(f"MEOS preview · sheet: {selected_sheet}", expanded=False):
             st.caption(f"{len(meos_preview):,} rows · {len(meos_preview.columns)} columns")
             st.dataframe(meos_preview.head(100), use_container_width=True)
             st.download_button(
-                "Export MEOS Data to Excel", dataframe_to_excel(meos_preview, "MEOS Data"),
+                "Export MEOS Data to Excel", cached_excel_export(meos_preview, "MEOS Data"),
                 file_name="MEOS_Data.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="bs_export_meos"
@@ -50,12 +72,12 @@ if meos_file:
 
 if inventory_file:
     try:
-        inventory_preview = read_inventory(inventory_file)
+        inventory_preview = cached_read_inventory(inventory_file.getvalue(), inventory_file.name)
         with st.expander("Inventory preview", expanded=False):
             st.caption(f"{len(inventory_preview):,} rows · {len(inventory_preview.columns)} columns")
             st.dataframe(inventory_preview.head(100), use_container_width=True)
             st.download_button(
-                "Export Inventory to Excel", dataframe_to_excel(inventory_preview, "Inventory"),
+                "Export Inventory to Excel", cached_excel_export(inventory_preview, "Inventory"),
                 file_name="Inventory_File.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="bs_export_inventory"
@@ -124,7 +146,7 @@ if "best_seller_sales" in st.session_state:
     st.metric("Styles", f"{visible_sales['Style Code'].nunique():,}")
     st.dataframe(visible_sales, use_container_width=True, hide_index=True)
     st.download_button(
-        "Download Output 1 – Sales Pivot", dataframe_to_excel(visible_sales, "Sales Pivot"),
+        "Download Output 1 – Sales Pivot", cached_excel_export(visible_sales, "Sales Pivot"),
         file_name="Best_Seller_Output_1.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="bs_download_output1"
@@ -137,7 +159,7 @@ if "best_seller_sales" in st.session_state:
         st.dataframe(visible_inventory, use_container_width=True, hide_index=True)
         st.download_button(
             "Download Output 2 – Inventory Mapping",
-            dataframe_to_excel(visible_inventory, "Inventory Mapping"),
+            cached_excel_export(visible_inventory, "Inventory Mapping"),
             file_name="Best_Seller_Output_2.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key="bs_download_output2"
@@ -158,8 +180,17 @@ with st.expander("Output 3 – Best Seller CK report", expanded=False):
         colour_source = colour_upload if colour_upload is not None else (io.BytesIO(colour_path.read_bytes()) if colour_path.exists() else None)
         if colour_source is None: st.warning("Missing config/Colour converter.xlsx")
         else: st.caption("Colour Convert: " + ("uploaded replacement" if colour_upload else "config/Colour converter.xlsx"))
-        template_file = io.BytesIO(template_path.read_bytes()) if template_path.exists() else st.file_uploader("Upload Best Seller CK template (fallback)", type=["xlsx", "xls"], key="bs_template")
-        if not template_path.exists(): st.warning("Missing config/BEST SELLER CK.xlsx")
+        template_bytes = template_path.read_bytes() if template_path.exists() else None
+        template_file = io.BytesIO(template_bytes) if template_bytes is not None else st.file_uploader("Upload Best Seller CK template (fallback)", type=["xlsx", "xls"], key="bs_template")
+        if template_bytes is not None:
+            st.success("Template CK đã tải từ config/BEST SELLER CK.xlsx.")
+            try:
+                with st.expander("Preview – Template CK structure", expanded=False):
+                    st.dataframe(cached_template_info(template_bytes), use_container_width=True, hide_index=True)
+            except Exception as exc:
+                st.error(f"Không đọc được cấu trúc Template CK: {exc}")
+        else:
+            st.warning("Missing config/BEST SELLER CK.xlsx")
         setting1, setting2 = st.columns(2)
         with setting1: fx_rate = st.number_input("VND per SGD", min_value=1, value=19600, step=100, key="bs_fx")
         with setting2: output_top_n = st.number_input("Top rows per sheet (0 = all)", min_value=0, value=5, step=1, key="bs_output_topn")
@@ -167,8 +198,11 @@ with st.expander("Output 3 – Best Seller CK report", expanded=False):
         colour_df = None
         if colour_source is not None:
             try:
-                colour_df, colour_sheet = read_colour_convert(colour_source)
+                colour_df, colour_sheet = cached_read_colour(colour_source.getvalue())
                 st.success(f"Colour Convert loaded: {len(colour_df):,} records · sheet {colour_sheet}.")
+                with st.expander("Preview – Colour Convert data", expanded=True):
+                    st.caption("Dữ liệu mặc định đang được đọc từ config/Colour converter.xlsx.")
+                    st.dataframe(colour_df, use_container_width=True, hide_index=True, height=320)
             except Exception as exc: st.error(f"Colour Convert không hợp lệ: {exc}")
         generate3 = st.button("Generate Output 3 – Best Seller CK", type="primary", use_container_width=True, key="bs_generate3")
         if generate3:
