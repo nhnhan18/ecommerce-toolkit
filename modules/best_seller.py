@@ -248,11 +248,13 @@ def read_onsite_schedule(uploaded_file):
 def build_output3_data(sales_df, inventory_df, colour_df, onsite_df, fx_rate=19600):
     """Tạo dữ liệu theo Article + Color; Stock là tổng ATS của mọi size trong SKU_VG."""
     inv = inventory_df.copy()
-    sku_col = _find_column(inv, ["SKU"])
+    # Output 3 nhận Inventory Mapping từ Output 2, chỉ còn SKU_VG và Stock (được đổi tên thành ATS).
+    # SKU không cần thiết vì Article + Color được tách trực tiếp từ SKU_VG.
     vg_col = _find_column(inv, ["SKU_VG"])
     ats_col = _find_column(inv, ["ATS"])
-    if not all([sku_col, vg_col, ats_col]):
-        raise ValueError("Inventory cần có SKU, SKU_VG và ATS.")
+    if vg_col is None or ats_col is None:
+        missing = [name for name, col in [("SKU_VG", vg_col), ("ATS", ats_col]) if col is None]
+        raise ValueError("Inventory Mapping thiếu cột: " + ", ".join(missing) + ".")
     inv["_vg"] = inv[vg_col].fillna("").astype(str).str.strip().str.upper()
     inv["_style"] = inv["_vg"].map(_style_from_vg)
     inv["_color"] = inv["_vg"].str.split("_").str[-1].str.replace("-VN", "", regex=False)
