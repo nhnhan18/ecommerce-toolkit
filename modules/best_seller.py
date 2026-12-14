@@ -217,3 +217,185 @@ def dataframe_to_excel(df, sheet_name="Data"):
             ws.column_dimensions[letter].width = min(max(max_len + 2, 12), 42)
     output.seek(0)
     return output.getvalue()
+
+
+def read_onsite_schedule(uploaded_file):
+    """Đọc sheet CK và giữ bản ghi mới nhất theo Stylecode + Color_STD."""
+    raw = io.BytesIO(uploaded_file.getvalue())
+    excel = pd.ExcelFile(raw)
+    sheet = next((s for s in excel.sheet_names if _norm(s) == "ck"), excel.sheet_names[0])
+    df = pd.read_excel(io.BytesIO(uploaded_file.getvalue()), sheet_name=sheet)
+    df.columns = [str(c).strip() for c in df.columns]
+    style = _find_column(df, ["Stylecode", "Style Code", "Article"])
+    color = _find_column(df, ["Color_STD", "Color Short", "Color"])
+    year = _find_column(df, ["Year"])
+    week = _find_column(df, ["Week"])
+    if not all([style, color, year, week]):
+        raise ValueError("Onsite Schedule cần có Stylecode, Color_STD, Year và Week.")
+    df["_style"] = df[style].astype("string").str.strip().str.upper()
+    df["_color"] = df[color].astype("string").str.strip().str.upper()
+    df["_year"] = pd.to_numeric(df[year], errors="coerce").fillna(0)
+    df["_week"] = pd.to_numeric(df[week], errors="coerce").fillna(0)
+    df = df.sort_values(["_year", "_week"]).drop_duplicates(["_style", "_color"], keep="last")
+    type_col = _find_column(df, ["Type"])
+    season_col = _find_column(df, ["Season", "Launch"])
+    result = df[["_style", "_color"]].copy()
+    result["Type"] = df[type_col].fillna("").astype(str).str.strip() if type_col else ""
+    result["Launch"] = df[season_col].fillna("").astype(str).str.strip() if season_col else ""
+    return result, sheet
+
+
+def build_output3_data(sales_df, inventory_df, colour_df, onsite_df, fx_rate=19600):
+    """Tạo dữ liệu theo Article + Color; Stock là tổng ATS của mọi size trong SKU_VG."""
+    inv = inventory_df.copy()
+    sku_col = _find_column(inv, ["SKU"])
+    vg_col = _find_column(inv, ["SKU_VG"])
+    ats_col = _find_column(inv, ["ATS"])
+    if not all([sku_col, vg_col, ats_col]):
+        raise ValueError("Inventory cần có SKU, SKU_VG và ATS.")
+    inv["_vg"] = inv[vg_col].fillna("").astype(str).str.strip().str.upper()
+    inv["_style"] = inv["_vg"].map(_style_from_vg)
+    inv["_color"] = inv["_vg"].str.split("_").str[-1].str.replace("-VN", "", regex=False)
+    inv["_ats"] = pd.to_numeric(inv[ats_col], errors="coerce").fillna(0)
+    inv = inv[inv["_vg"].ne("")]
+    stocks = inv.groupby(["_style", "_vg", "_color"], as_index=False)["_ats"].sum()
+    stocks = stocks.rename(columns={"_ats": "Stock"})
+
+    sales_cols = ["Style Code", "Cate", "Total Qty"]
+    if "Total Revenue" in sales_df.columns:
+        sales_cols.append("Total Revenue")
+    sales = sales_df[sales_cols].copy()
+    sales["Style Code"] = sales["Style Code"].astype(str).str.strip().str.upper()
+    # Doanh thu MEOS là VND; template hiển thị SGD.
+    if "Total Revenue" in sales.columns:
+        sales["Sales"] = pd.to_numeric(sales["Total Revenue"], errors="coerce").fillna(0) / float(fx_rate)
+    else:
+        sales["Sales"] = 0.0
+    sales = sales.rename(columns={"Style Code": "_style", "Total Qty": "Qty"})
+    merged = stocks.merge(sales.drop(columns=["Total Revenue"], errors="ignore"), on="_style", how="inner")
+
+    colors = colour_df.copy()
+    colors["_color"] = colors["Color_Short"].fillna("").astype(str).str.strip().str.upper()
+    colors["_sap"] = colors["Color SAP"].fillna("").astype(str).str.strip().str.upper()
+    colors["_long"] = colors["Color_Long"].fillna("").astype(str).str.strip()
+    colors["_display"] = colors["Color"].fillna("").astype(str).str.strip()
+    # Match inventory suffix against SAP / short code, then use readable Color_Long.
+    color_lookup = {}
+    for _, row in colors.iterrows():
+        for key in [row["_sap"], row["_color"]]:
+            if key:
+                color_lookup[key] = row["_long"] or row["_display"] or key
+    merged["Color"] = merged["_color"].map(lambda x: color_lookup.get(x, x))
+    merged["Article"] = merged["_style"]
+    merged["ASP"] = merged.apply(lambda r: r["Sales"] / r["Qty"] if r["Qty"] else 0, axis=1)
+
+    onsite = onsite_df.copy()
+    merged = merged.merge(onsite, left_on=["_style", "_color"], right_on=["_style", "_color"], how="left")
+    merged["Type"] = merged["Type"].fillna("")
+    merged["Launch"] = merged["Launch"].fillna("")
+    merged["Category"] = merged["Cate"]
+    merged["Sales"] = merged["Sales"].round(2)
+    merged["Qty"] = merged["Qty"].round(0).astype(int)
+    merged = merged.sort_values(["Category", "Sales", "Qty"], ascending=[True, False, False])
+    return merged
+
+
+def _template_special_cases(ws):
+    cases = {}
+    headers = [str(c.value or "").strip() for c in ws[1]]
+    if not headers or not any(headers):
+        headers = ["Article", "Color", "Launch", "FullImageURL"]
+        start = 2
+        cols = {name: i + 1 for i, name in enumerate(headers)}
+    else:
+        cols = {name: i + 1 for i, name in enumerate(headers)}
+        start = 2
+    required = ["Article", "Color", "Launch", "FullImageURL"]
+    if not all(k in cols for k in required):
+        return cases
+    for row in ws.iter_rows(min_row=start, values_only=True):
+        vals = {k: row[cols[k]-1] if len(row) >= cols[k] else None for k in required}
+        if all(vals.values()):
+            cases[tuple(str(vals[k]).strip().casefold() for k in required[:3])] = str(vals["FullImageURL"]).strip()
+    return cases
+
+
+def generate_best_seller_workbook(template_file, output_df, top_n=5, fx_rate=19600,
+                                  base_url="https://www.charleskeith.vn/dw/image/v2/BCWJ_PRD/on/demandware.static/-/Sites-vn-products/default/images/hi-res/20"):
+    """Điền template có sẵn; giữ format, sheet và special cases."""
+    from openpyxl import load_workbook
+    from openpyxl.styles import Alignment
+    from openpyxl.drawing.image import Image as XLImage
+    import requests
+
+    wb = load_workbook(io.BytesIO(template_file.getvalue()))
+    special = _template_special_cases(wb["SpecialCases"]) if "SpecialCases" in wb.sheetnames else {}
+    category_sheets = {"Bag": "Bag", "Shoes": "Shoes", "Slg": "Slg"}
+    frames = {}
+    for sheet_name, category in category_sheets.items():
+        frames[sheet_name] = output_df[output_df["Category"].astype(str).str.casefold() == category.casefold()].copy()
+    frames["Overall"] = output_df.copy()
+
+    for sheet_name, frame in frames.items():
+        if sheet_name not in wb.sheetnames:
+            continue
+        ws = wb[sheet_name]
+        # Clear old output values and embedded images, retain formatting.
+        for row in ws.iter_rows(min_row=3, max_row=max(ws.max_row, 3), min_col=2, max_col=19):
+            for cell in row:
+                cell.value = None
+                cell.hyperlink = None
+        ws._images = []
+        frame = frame.sort_values(["Sales", "Qty"], ascending=[False, False])
+        if top_n and int(top_n) > 0:
+            frame = frame.head(int(top_n))
+        frame = frame.reset_index(drop=True)
+        sales_ranks = frame["Sales"].rank(method="min", ascending=False).astype(int) if len(frame) else []
+        qty_ranks = frame["Qty"].rank(method="min", ascending=False).astype(int) if len(frame) else []
+        for i, row in frame.iterrows():
+            r = i + 3
+            ws.cell(r, 2, int(sales_ranks.iloc[i]))
+            ws.cell(r, 3, int(qty_ranks.iloc[i]))
+            ws.cell(r, 12, row["Article"])
+            ws.cell(r, 13, row["Color"])
+            ws.cell(r, 14, row["Type"])
+            ws.cell(r, 15, row["Category"])
+            ws.cell(r, 16, row["Launch"])
+            ws.cell(r, 17, float(row["Sales"]))
+            ws.cell(r, 18, int(row["Qty"]))
+            ws.cell(r, 19, float(row["ASP"]))
+            ws.row_dimensions[r].height = 100
+
+            # Macro mapping: one image slot per color; D onward.
+            color_names = [c.strip() for c in str(row["Color"]).splitlines() if c.strip()]
+            # Current output is one row per VG color, so one image per row.
+            color_name = color_names[0] if color_names else ""
+            manual = ws.cell(r, 4).value
+            manual_url = str(manual).strip() if manual else ""
+            launch = str(row["Launch"] or "").strip()
+            article = str(row["Article"] or "").strip()
+            key = (article.casefold(), color_name.casefold(), launch.casefold())
+            image_url = manual_url if manual_url.startswith("http") else special.get(key, "")
+            if not image_url and launch and color_name:
+                # Color code is looked up by SAP/short code via the inventory suffix.
+                code = str(row.get("_color", "")).strip()
+                image_url = f"{base_url}{launch[-2:]}-{launch[:2]}-{article}-{code}-1.jpg"
+            if image_url:
+                ws.cell(r, 4).hyperlink = image_url
+                ws.cell(r, 4).style = "Hyperlink"
+                try:
+                    response = requests.get(image_url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+                    response.raise_for_status()
+                    image = XLImage(io.BytesIO(response.content))
+                    image.width = 86
+                    image.height = 86
+                    ws.add_image(image, f"D{r}")
+                    ws.cell(r, 4).value = None
+                except Exception:
+                    # Giữ hyperlink để người dùng vẫn mở được ảnh nếu không tải/nhúng được.
+                    pass
+            ws.cell(r, 13).alignment = Alignment(wrap_text=True, vertical="center")
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return output.getvalue()
