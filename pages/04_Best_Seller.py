@@ -3,7 +3,7 @@ import streamlit as st
 from modules.ui import apply_dashboard_style, apply_global_styles
 from modules.best_seller import (
     read_meos, read_inventory, load_category_mapping,
-    build_sales_pivot, build_inventory_mapping, dataframe_to_excel,
+    build_sales_pivot, build_inventory_mapping, dataframe_to_excel, read_colour_convert,
 )
 
 st.set_page_config(page_title="Best Seller - CKVN", page_icon="🏆", layout="wide")
@@ -137,7 +137,21 @@ with st.expander("Output 3 – Best Seller CK report (optional)", expanded=False
         "Output 3 chưa được triển khai. Phần này sẽ dùng Onsite Schedule CK, "
         "Colour Convert và template Best Seller CK, đồng thời áp dụng quy tắc ưu tiên URL ảnh."
     )
-    st.file_uploader("Onsite Schedule CK", type=["xlsx", "xls"], key="bs_onsite")
-    st.file_uploader("Colour Convert", type=["xlsx", "xls"], key="bs_colour")
-    st.file_uploader("Best Seller CK template", type=["xlsx", "xls"], key="bs_template")
-    st.caption("Các file được nhận để chuẩn bị cho bước tích hợp Output 3; hiện chưa xuất file Output 3.")
+    onsite_file = st.file_uploader("Onsite Schedule CK", type=["xlsx", "xls"], key="bs_onsite")
+    colour_file = st.file_uploader("Colour Convert (upload phiên bản mới nhất mỗi lần chạy)", type=["xlsx", "xls"], key="bs_colour")
+    template_file = st.file_uploader("Best Seller CK template", type=["xlsx", "xls"], key="bs_template")
+
+    if colour_file:
+        try:
+            colour_df, colour_sheet = read_colour_convert(colour_file)
+            st.success(f"Colour Convert loaded: {len(colour_df):,} colour records · sheet '{colour_sheet}'.")
+            with st.expander("Preview Colour Convert", expanded=False):
+                st.dataframe(colour_df, use_container_width=True, hide_index=True)
+        except Exception as exc:
+            st.error(f"Colour Convert không hợp lệ: {exc}")
+
+    ready = all([onsite_file, colour_file, template_file])
+    if ready:
+        st.info("Đã nhận đủ 3 reference files cho Output 3. Bước kế tiếp là nối dữ liệu sales + inventory với Onsite Schedule và template để xuất workbook.")
+    else:
+        st.caption("Output 3 cần đủ Onsite Schedule CK, Colour Convert và Best Seller CK template.")
