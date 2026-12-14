@@ -3,7 +3,7 @@ import streamlit as st
 from modules.ui import apply_dashboard_style, apply_global_styles
 from modules.best_seller import (
     read_meos, read_inventory, load_category_mapping,
-    build_sales_pivot, build_inventory_mapping, dataframe_to_excel, read_colour_convert,
+    build_sales_pivot, build_inventory_mapping, dataframe_to_excel, read_colour_convert,\n    read_onsite_schedule, build_output3_data, generate_best_seller_workbook,
 )
 
 st.set_page_config(page_title="Best Seller - CKVN", page_icon="🏆", layout="wide")
@@ -132,15 +132,23 @@ if "best_seller_sales" in st.session_state:
     )
 
 st.divider()
-with st.expander("Output 3 – Best Seller CK report (optional)", expanded=False):
-    st.info(
-        "Output 3 chưa được triển khai. Phần này sẽ dùng Onsite Schedule CK, "
-        "Colour Convert và template Best Seller CK, đồng thời áp dụng quy tắc ưu tiên URL ảnh."
-    )
+with st.expander("Output 3 – Best Seller CK report", expanded=False):
+    st.caption("Tạo workbook theo template Bag / Shoes / Slg / Overall. Sales được quy đổi từ VND sang SGD.")
     onsite_file = st.file_uploader("Onsite Schedule CK", type=["xlsx", "xls"], key="bs_onsite")
     colour_file = st.file_uploader("Colour Convert (upload phiên bản mới nhất mỗi lần chạy)", type=["xlsx", "xls"], key="bs_colour")
     template_file = st.file_uploader("Best Seller CK template", type=["xlsx", "xls"], key="bs_template")
 
+    setting1, setting2 = st.columns(2)
+    with setting1:
+        fx_rate = st.number_input("VND per SGD", min_value=1, value=19600, step=100, key="bs_fx")
+    with setting2:
+        output_top_n = st.number_input("Top rows per sheet (0 = all)", min_value=0, value=5, step=1, key="bs_output_topn")
+
+    base_url = st.text_input(
+        "Standard image base URL",
+        value="https://www.charleskeith.vn/dw/image/v2/BCWJ_PRD/on/demandware.static/-/Sites-vn-products/default/images/hi-res/20",
+        key="bs_image_base_url"
+    )
     if colour_file:
         try:
             colour_df, colour_sheet = read_colour_convert(colour_file)
@@ -148,10 +156,43 @@ with st.expander("Output 3 – Best Seller CK report (optional)", expanded=False
             with st.expander("Preview Colour Convert", expanded=False):
                 st.dataframe(colour_df, use_container_width=True, hide_index=True)
         except Exception as exc:
+            colour_df = None
             st.error(f"Colour Convert không hợp lệ: {exc}")
-
-    ready = all([onsite_file, colour_file, template_file])
-    if ready:
-        st.info("Đã nhận đủ 3 reference files cho Output 3. Bước kế tiếp là nối dữ liệu sales + inventory với Onsite Schedule và template để xuất workbook.")
     else:
-        st.caption("Output 3 cần đủ Onsite Schedule CK, Colour Convert và Best Seller CK template.")
+        colour_df = None
+
+    generate3 = st.button("Generate Output 3 – Best Seller CK", type="primary", use_container_width=True, key="bs_generate3")
+    if generate3:
+        required_state = all(k in st.session_state for k in ["best_seller_sales", "best_seller_inventory"])
+        if not required_state:
+            st.error("Vui lòng Generate Output 1 + Output 2 trước.")
+        elif not all([onsite_file, colour_df is not None, template_file]):
+            st.error("Vui lòng upload đủ Onsite Schedule CK, Colour Convert và Best Seller CK template.")
+        else:
+            try:
+                onsite_df, onsite_sheet = read_onsite_schedule(onsite_file)
+                result3 = build_output3_data(
+                    st.session_state["best_seller_sales"],
+                    # Inventory output 2 has one row per SKU_VG, stock already aggregated.
+                    st.session_state["best_seller_inventory"].rename(columns={"Stock": "ATS"}),
+                    colour_df, onsite_df, fx_rate=fx_rate
+                )
+                workbook_bytes = generate_best_seller_workbook(
+                    template_file, result3, top_n=int(output_top_n),
+                    fx_rate=fx_rate, base_url=base_url
+                )
+                st.session_state["best_seller_output3"] = workbook_bytes
+                st.session_state["best_seller_output3_rows"] = len(result3)
+                st.success(f"Output 3 generated · {len(result3):,} Article + Color rows · Onsite sheet: {onsite_sheet}.")
+            except Exception as exc:
+                st.error(f"Không thể tạo Output 3: {exc}")
+
+    if "best_seller_output3" in st.session_state:
+        st.download_button(
+            "Download Best Seller CK workbook",
+            data=st.session_state["best_seller_output3"],
+            file_name="Best_Seller_CK.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+            key="bs_download_output3"
+        )
