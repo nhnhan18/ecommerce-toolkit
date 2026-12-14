@@ -61,9 +61,15 @@ def read_inventory(uploaded_file):
 def load_category_mapping(uploaded_override=None):
     source = uploaded_override
     if source is not None:
-        df = pd.read_excel(io.BytesIO(source.getvalue()))
+        raw = io.BytesIO(source.getvalue())
+        preview = pd.read_excel(raw, header=None, nrows=3)
+        first = [str(v).strip().lower() for v in preview.iloc[0].tolist()[:2]]
+        has_header = any(v in {"cate", "category", "cate code", "category code", "code", "prefix"} for v in first)
+        raw.seek(0)
+        df = pd.read_excel(raw, header=0 if has_header else None)
     elif CATEGORY_FILE.exists():
-        df = pd.read_excel(CATEGORY_FILE)
+        # CATECODE CK.xlsx hiện là file không có header; đọc nguyên dòng đầu tiên.
+        df = pd.read_excel(CATEGORY_FILE, header=None)
     else:
         return CATEGORY_FALLBACK.copy(), "Built-in fallback (limited)"
 
@@ -79,10 +85,34 @@ def load_category_mapping(uploaded_override=None):
     for _, row in df[[code_col, cate_col]].dropna().iterrows():
         code, cate = str(row[code_col]).strip().upper(), str(row[cate_col]).strip()
         if code and cate:
-            mapping[code] = cate
+            mapping[code] = cate.title()
     if not mapping:
         raise ValueError("Không tìm thấy dòng mapping hợp lệ trong Category Mapping.")
     return mapping, "Uploaded reference" if uploaded_override is not None else CATEGORY_FILE.name
+
+
+def read_colour_convert(uploaded_file):
+    """Đọc bảng màu mới nhất từ sheet Color; không lưu cache hoặc mapping cố định."""
+    if uploaded_file is None:
+        raise ValueError("Vui lòng upload Colour Convert.")
+    raw = io.BytesIO(uploaded_file.getvalue())
+    excel = pd.ExcelFile(raw)
+    sheet = next((s for s in excel.sheet_names if _norm(s) == "color"), None)
+    if sheet is None:
+        raise ValueError("Colour Convert không có sheet 'Color'.")
+    df = pd.read_excel(io.BytesIO(uploaded_file.getvalue()), sheet_name=sheet)
+    df.columns = [str(c).strip() for c in df.columns]
+    required = ["Color", "Color_Short", "Color_Code", "Color SAP", "Color_Long", "Launch", "Batch color"]
+    missing = [name for name in required if _find_column(df, [name]) is None]
+    if missing:
+        raise ValueError("Sheet Color thiếu cột: " + ", ".join(missing))
+    rename = { _find_column(df, [name]): name for name in required }
+    df = df.rename(columns=rename)
+    df = df.dropna(subset=["Color", "Color_Short"])
+    df["Color_Short"] = df["Color_Short"].astype(str).str.strip().str.upper()
+    df["Color_Code"] = df["Color_Code"].astype("string").str.strip()
+    df["Launch"] = df["Launch"].astype("string").str.strip()
+    return df.reset_index(drop=True), sheet
 
 
 def _style_prefix(style):
