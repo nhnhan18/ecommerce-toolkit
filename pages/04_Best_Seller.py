@@ -3,7 +3,8 @@ import streamlit as st
 from modules.ui import apply_dashboard_style, apply_global_styles
 from modules.best_seller import (
     read_meos, read_inventory, load_category_mapping,
-    build_sales_pivot, build_inventory_mapping, dataframe_to_excel, read_colour_convert,\n    read_onsite_schedule, build_output3_data, generate_best_seller_workbook,
+    build_sales_pivot, build_inventory_mapping, dataframe_to_excel, read_colour_convert,
+    read_onsite_schedule, build_output3_data, generate_best_seller_workbook,
 )
 
 st.set_page_config(page_title="Best Seller - CKVN", page_icon="🏆", layout="wide")
