@@ -326,81 +326,118 @@ def _template_special_cases(ws):
     return cases
 
 
-def generate_best_seller_workbook(template_file, output_df, top_n=5, fx_rate=19600,
+def generate_best_seller_workbook(template_file, output_df, top_n=10, fx_rate=19600,
                                   base_url="https://www.charleskeith.vn/dw/image/v2/BCWJ_PRD/on/demandware.static/-/Sites-vn-products/default/images/hi-res/20"):
-    """Điền template có sẵn; giữ format, sheet và special cases."""
+    """Tạo workbook 4 sheet; một dòng mỗi Article, màu và ảnh theo cùng thứ tự."""
+    from copy import copy
     from openpyxl import load_workbook
-    from openpyxl.styles import Alignment
+    from openpyxl.styles import Alignment, Border, Side
     from openpyxl.drawing.image import Image as XLImage
     import requests
 
-    wb = load_workbook(io.BytesIO(template_file.getvalue()))
+    raw = template_file.getvalue() if hasattr(template_file, "getvalue") else template_file.read()
+    wb = load_workbook(io.BytesIO(raw))
     special = _template_special_cases(wb["SpecialCases"]) if "SpecialCases" in wb.sheetnames else {}
+
+    # Chỉ giữ 4 sheet báo cáo; sheet tham chiếu chỉ dùng nội bộ để tra cứu.
+    for sheet_name in list(wb.sheetnames):
+        if sheet_name not in {"Bag", "Shoes", "Slg", "Overall"}:
+            del wb[sheet_name]
+
     category_sheets = {"Bag": "Bag", "Shoes": "Shoes", "Slg": "Slg"}
-    frames = {}
-    for sheet_name, category in category_sheets.items():
-        frames[sheet_name] = output_df[output_df["Category"].astype(str).str.casefold() == category.casefold()].copy()
+    frames = {name: output_df[output_df["Category"].astype(str).str.casefold() == cate.casefold()].copy()
+              for name, cate in category_sheets.items()}
     frames["Overall"] = output_df.copy()
 
+    thin_grey = Side(style="thin", color="B7B7B7")
+    full_border = Border(left=thin_grey, right=thin_grey, top=thin_grey, bottom=thin_grey)
+    image_columns = list(range(4, 11))  # D:J, giữ thứ tự tương ứng với Color ở cột M.
+
     for sheet_name, frame in frames.items():
-        if sheet_name not in wb.sheetnames:
-            continue
         ws = wb[sheet_name]
-        # Clear old output values and embedded images, retain formatting.
-        for row in ws.iter_rows(min_row=3, max_row=max(ws.max_row, 3), min_col=2, max_col=19):
+        # Xóa dữ liệu và ảnh mẫu cũ, giữ nguyên header và style của template.
+        for row in ws.iter_rows(min_row=3, max_row=max(ws.max_row, 12), min_col=2, max_col=19):
             for cell in row:
                 cell.value = None
                 cell.hyperlink = None
         ws._images = []
+
         frame = frame.sort_values(["Sales", "Qty"], ascending=[False, False])
         if top_n and int(top_n) > 0:
             frame = frame.head(int(top_n))
         frame = frame.reset_index(drop=True)
-        sales_ranks = frame["Sales"].rank(method="min", ascending=False).astype(int) if len(frame) else []
-        qty_ranks = frame["Qty"].rank(method="min", ascending=False).astype(int) if len(frame) else []
+
+        # Mở rộng style từ dòng mẫu đầu tiên cho đủ số dòng cần ghi.
+        for i in range(len(frame)):
+            excel_row = i + 3
+            if excel_row > ws.max_row:
+                ws.insert_rows(excel_row)
+            for col in range(2, 20):
+                source = ws.cell(3, col)
+                target = ws.cell(excel_row, col)
+                if excel_row != 3:
+                    if source.has_style:
+                        target._style = copy(source._style)
+                    if source.number_format:
+                        target.number_format = source.number_format
+                target.border = copy(full_border)
+            ws.row_dimensions[excel_row].height = 100
+
         for i, row in frame.iterrows():
             r = i + 3
-            ws.cell(r, 2, int(sales_ranks.iloc[i]))
-            ws.cell(r, 3, int(qty_ranks.iloc[i]))
+            ws.cell(r, 2, f'=IF(Q{r}="","",RANK(Q{r},$Q$3:$Q${max(3, len(frame)+2)},0))')
+            ws.cell(r, 3, f'=IF(R{r}="","",RANK(R{r},$R$3:$R${max(3, len(frame)+2)},0))')
             ws.cell(r, 12, row["Article"])
             ws.cell(r, 13, row["Color"])
-            ws.cell(r, 14, row["Type"])
+            ws.cell(r, 14, row.get("Type", ""))
             ws.cell(r, 15, row["Category"])
-            ws.cell(r, 16, row["Launch"])
+            ws.cell(r, 16, row.get("Launch", ""))
             ws.cell(r, 17, float(row["Sales"]))
             ws.cell(r, 18, int(row["Qty"]))
-            ws.cell(r, 19, float(row["ASP"]))
-            ws.row_dimensions[r].height = 100
+            ws.cell(r, 19, f'=IFERROR(Q{r}/R{r},0)')
+            for col in range(2, 20):
+                ws.cell(r, col).border = copy(full_border)
+                ws.cell(r, col).alignment = Alignment(vertical="center", wrap_text=True)
 
-            # Macro mapping: one image slot per color; D onward.
-            color_names = [c.strip() for c in str(row["Color"]).splitlines() if c.strip()]
-            # Current output is one row per VG color, so one image per row.
-            color_name = color_names[0] if color_names else ""
-            manual = ws.cell(r, 4).value
-            manual_url = str(manual).strip() if manual else ""
-            launch = str(row["Launch"] or "").strip()
-            article = str(row["Article"] or "").strip()
-            key = (article.casefold(), color_name.casefold(), launch.casefold())
-            image_url = manual_url if manual_url.startswith("http") else special.get(key, "")
-            if not image_url and launch and color_name:
-                # Color code is looked up by SAP/short code via the inventory suffix.
-                code = str(row.get("_image_code", "")).strip()
-                image_url = f"{base_url}{launch[-2:]}-{launch[:2]}-{article}-{code}-1.jpg"
-            if image_url:
-                ws.cell(r, 4).hyperlink = image_url
-                ws.cell(r, 4).style = "Hyperlink"
+            color_items = row.get("_color_items", []) or []
+            article = str(row["Article"]).strip()
+            # Mỗi màu dùng đúng vị trí ảnh tương ứng; tối đa 7 ảnh trên một hàng theo layout D:J.
+            for image_index, color_item in enumerate(color_items):
+                if image_index >= len(image_columns):
+                    break
+                color_name = str(color_item.get("name", "")).strip()
+                launch = str(color_item.get("launch", "")).strip()
+                key = (article.casefold(), color_name.casefold(), launch.casefold())
+                image_url = special.get(key, "")
+                if not image_url and launch and color_item.get("code"):
+                    # URL chuẩn được dùng làm fallback; SpecialCases luôn được ưu tiên.
+                    image_url = f"{base_url}{launch[-2:]}-{launch[:2]}-{article}-{color_item['code']}-1.jpg"
+                if not image_url:
+                    continue
+                cell = ws.cell(r, image_columns[image_index])
+                cell.hyperlink = image_url
+                cell.style = "Hyperlink"
                 try:
-                    response = requests.get(image_url, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
+                    response = requests.get(image_url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
                     response.raise_for_status()
                     image = XLImage(io.BytesIO(response.content))
-                    image.width = 86
-                    image.height = 86
-                    ws.add_image(image, f"D{r}")
-                    ws.cell(r, 4).value = None
+                    image.width = 72
+                    image.height = 92
+                    ws.add_image(image, cell.coordinate)
+                    cell.value = None
                 except Exception:
-                    # Giữ hyperlink để người dùng vẫn mở được ảnh nếu không tải/nhúng được.
-                    pass
+                    cell.value = "Open image"
+            # Đảm bảo các ảnh nằm đúng thứ tự màu; danh sách màu luôn đầy đủ ở cột M.
             ws.cell(r, 13).alignment = Alignment(wrap_text=True, vertical="center")
+            ws.cell(r, 16).alignment = Alignment(wrap_text=True, vertical="center")
+
+        # Xóa các dòng mẫu thừa sau dòng cuối cùng; không ảnh hưởng header.
+        last_row = len(frame) + 2
+        if ws.max_row > max(last_row, 2):
+            ws.delete_rows(max(last_row, 2) + 1, ws.max_row - max(last_row, 2))
+        ws.freeze_panes = "B3"
+        ws.auto_filter.ref = f"B2:S{max(last_row, 2)}"
+
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
