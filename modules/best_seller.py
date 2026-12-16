@@ -246,10 +246,8 @@ def read_onsite_schedule(uploaded_file):
 
 
 def build_output3_data(sales_df, inventory_df, colour_df, onsite_df, fx_rate=19600):
-    """Tạo dữ liệu theo Article + Color; Stock là tổng ATS của mọi size trong SKU_VG."""
+    """Gộp dữ liệu thành một dòng cho mỗi Article; Color giữ thứ tự theo Inventory."""
     inv = inventory_df.copy()
-    # Output 3 nhận Inventory Mapping từ Output 2, chỉ còn SKU_VG và Stock (được đổi tên thành ATS).
-    # SKU không cần thiết vì Article + Color được tách trực tiếp từ SKU_VG.
     vg_col = _find_column(inv, ["SKU_VG"])
     ats_col = _find_column(inv, ["ATS"])
     if vg_col is None or ats_col is None:
@@ -259,51 +257,101 @@ def build_output3_data(sales_df, inventory_df, colour_df, onsite_df, fx_rate=196
         if ats_col is None:
             missing.append("ATS")
         raise ValueError("Inventory Mapping thiếu cột: " + ", ".join(missing) + ".")
+
     inv["_vg"] = inv[vg_col].fillna("").astype(str).str.strip().str.upper()
     inv["_style"] = inv["_vg"].map(_style_from_vg)
-    inv["_color"] = inv["_vg"].str.split("_").str[-1].str.replace("-VN", "", regex=False)
+    inv["_color_code"] = inv["_vg"].str.split("_").str[-1].str.replace("-VN", "", regex=False)
     inv["_ats"] = pd.to_numeric(inv[ats_col], errors="coerce").fillna(0)
-    inv = inv[inv["_vg"].ne("")]
-    stocks = inv.groupby(["_style", "_vg", "_color"], as_index=False)["_ats"].sum()
-    stocks = stocks.rename(columns={"_ats": "Stock"})
+    inv = inv[inv["_vg"].ne("")].copy()
+    inv["_source_order"] = range(len(inv))
+    stocks = inv.groupby(["_style", "_color_code"], as_index=False, sort=False).agg(
+        Stock=("_ats", "sum"), _source_order=("_source_order", "min")
+    ).sort_values("_source_order")
 
     sales_cols = ["Style Code", "Cate", "Total Qty"]
     if "Total Revenue" in sales_df.columns:
         sales_cols.append("Total Revenue")
     sales = sales_df[sales_cols].copy()
     sales["Style Code"] = sales["Style Code"].astype(str).str.strip().str.upper()
-    # Doanh thu MEOS là VND; template hiển thị SGD.
-    if "Total Revenue" in sales.columns:
-        sales["Sales"] = pd.to_numeric(sales["Total Revenue"], errors="coerce").fillna(0) / float(fx_rate)
-    else:
-        sales["Sales"] = 0.0
+    sales["Sales"] = (
+        pd.to_numeric(sales["Total Revenue"], errors="coerce").fillna(0) / float(fx_rate)
+        if "Total Revenue" in sales.columns else 0.0
+    )
     sales = sales.rename(columns={"Style Code": "_style", "Total Qty": "Qty"})
-    merged = stocks.merge(sales.drop(columns=["Total Revenue"], errors="ignore"), on="_style", how="inner")
+    sales = sales.drop(columns=["Total Revenue"], errors="ignore")
 
     colors = colour_df.copy()
-    colors["_color"] = colors["Color_Short"].fillna("").astype(str).str.strip().str.upper()
-    colors["_sap"] = colors["Color SAP"].fillna("").astype(str).str.strip().str.upper()
-    colors["_long"] = colors["Color_Long"].fillna("").astype(str).str.strip()
-    colors["_display"] = colors["Color"].fillna("").astype(str).str.strip()
-    # Match inventory suffix against SAP / short code, then use readable Color_Long.
-    color_lookup = {}
-    for _, row in colors.iterrows():
-        for key in [row["_sap"], row["_color"]]:
-            if key:
-                color_lookup[key] = row["_long"] or row["_display"] or key
-    merged["Color"] = merged["_color"].map(lambda x: color_lookup.get(x, x))
-    merged["Article"] = merged["_style"]
-    merged["ASP"] = merged.apply(lambda r: r["Sales"] / r["Qty"] if r["Qty"] else 0, axis=1)
+    colors["_color_code"] = colors["Color_Code"].fillna("").astype(str).str.strip().str.upper()
+    colors["_color_name"] = colors["Color_Long"].fillna("").astype(str).str.strip()
+    colors["_color_short"] = colors["Color_Short"].fillna("").astype(str).str.strip().str.upper()
+    colors["_color_display"] = colors["Color"].fillna("").astype(str).str.strip()
+    color_map = {}
+    for _, color_row in colors.iterrows():
+        code = color_row["_color_code"]
+        if code:
+            color_map[code] = {
+                "name": color_row["_color_name"] or color_row["_color_display"] or color_row["_color_short"] or code,
+                "code": code,
+                "short": color_row["_color_short"],
+            }
 
+    stocks["_color_name"] = stocks["_color_code"].map(
+        lambda code: color_map.get(str(code).upper(), {}).get("name", str(code))
+    )
+    stocks["_image_code"] = stocks["_color_code"].map(
+        lambda code: color_map.get(str(code).upper(), {}).get("code", str(code))
+    )
+    stocks["_color_short"] = stocks["_color_code"].map(
+        lambda code: color_map.get(str(code).upper(), {}).get("short", "")
+    )
     onsite = onsite_df.copy()
-    merged = merged.merge(onsite, left_on=["_style", "_color"], right_on=["_style", "_color"], how="left")
-    merged["Type"] = merged["Type"].fillna("")
-    merged["Launch"] = merged["Launch"].fillna("")
-    merged["Category"] = merged["Cate"]
-    merged["Sales"] = merged["Sales"].round(2)
-    merged["Qty"] = merged["Qty"].round(0).astype(int)
-    merged = merged.sort_values(["Category", "Sales", "Qty"], ascending=[True, False, False])
-    return merged
+    onsite["_color"] = onsite["_color"].astype(str).str.strip().str.upper()
+    stocks["_color_name_key"] = stocks["_color_name"].astype(str).str.strip().str.upper()
+    stocks["_color_short_key"] = stocks["_color_short"].astype(str).str.strip().str.upper()
+    detail = stocks.merge(
+        onsite, left_on=["_style", "_color_name_key"], right_on=["_style", "_color"], how="left"
+    )
+    missing_launch = detail["Launch"].isna() | detail["Launch"].astype(str).str.strip().eq("")
+    if missing_launch.any():
+        fallback = detail.loc[missing_launch, ["_style", "_color_short_key"]].merge(
+            onsite, left_on=["_style", "_color_short_key"], right_on=["_style", "_color"], how="left"
+        )
+        for idx, (_, fallback_row) in zip(detail.index[missing_launch], fallback.iterrows()):
+            detail.at[idx, "Launch"] = fallback_row.get("Launch", "")
+            detail.at[idx, "Type"] = fallback_row.get("Type", "")
+
+    detail = detail.merge(sales, on="_style", how="inner")
+    detail["Color"] = detail["_color_name"]
+    detail["Article"] = detail["_style"]
+    detail["Sales"] = pd.to_numeric(detail["Sales"], errors="coerce").fillna(0)
+    detail["Qty"] = pd.to_numeric(detail["Qty"], errors="coerce").fillna(0)
+    detail["ASP"] = detail.apply(lambda row: row["Sales"] / row["Qty"] if row["Qty"] else 0, axis=1)
+
+    rows = []
+    for article, group in detail.groupby("Article", sort=False):
+        group = group.drop_duplicates("_color_code", keep="first").sort_values("_source_order")
+        color_items = [{
+            "name": str(item["Color"]),
+            "code": str(item["_image_code"]),
+            "launch": str(item.get("Launch", "") or "").strip(),
+            "type": str(item.get("Type", "") or "").strip(),
+        } for _, item in group.iterrows()]
+        first = group.iloc[0]
+        rows.append({
+            "Article": article,
+            "Color": "\n".join(item["name"] for item in color_items),
+            "Type": next((item["type"] for item in color_items if item["type"]), ""),
+            "Category": str(first["Cate"]),
+            "Launch": "\n".join(dict.fromkeys(item["launch"] for item in color_items if item["launch"])),
+            "Sales": float(first["Sales"]),
+            "Qty": int(round(float(first["Qty"]))),
+            "ASP": float(first["ASP"]),
+            "_color_items": color_items,
+        })
+    result = pd.DataFrame(rows)
+    if not result.empty:
+        result = result.sort_values(["Category", "Sales", "Qty"], ascending=[True, False, False]).reset_index(drop=True)
+    return result
 
 
 def _template_special_cases(ws):
