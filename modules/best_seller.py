@@ -253,7 +253,11 @@ def build_output3_data(sales_df, inventory_df, colour_df, onsite_df, fx_rate=196
     vg_col = _find_column(inv, ["SKU_VG"])
     ats_col = _find_column(inv, ["ATS"])
     if vg_col is None or ats_col is None:
-        missing = [name for name, col in [("SKU_VG", vg_col), ("ATS", ats_col]) if col is None]
+        missing = []
+        if vg_col is None:
+            missing.append("SKU_VG")
+        if ats_col is None:
+            missing.append("ATS")
         raise ValueError("Inventory Mapping thiếu cột: " + ", ".join(missing) + ".")
     inv["_vg"] = inv[vg_col].fillna("").astype(str).str.strip().str.upper()
     inv["_style"] = inv["_vg"].map(_style_from_vg)
