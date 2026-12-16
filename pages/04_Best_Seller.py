@@ -136,13 +136,40 @@ if "best_seller_sales" in st.session_state:
     st.divider()
     st.subheader("Output 1 – Sales Pivot")
     categories = sorted(sales["Cate"].dropna().astype(str).unique().tolist())
-    try:
-        from streamlit_sortables import sort_items
-        ordered_categories = sort_items(categories, direction="vertical", key="bs_category_order")
-    except Exception:
-        ordered_categories = categories
-    selected_categories = st.multiselect("Filter Category (empty = All)", ordered_categories, default=[], key="bs_cate_filter")
+
+    # Đặt sắp xếp và lọc Category trên cùng một hàng.
+    sort_col, filter_col = st.columns([1, 1.35], vertical_alignment="top")
+    with sort_col:
+        st.markdown("**Sort Category**")
+        try:
+            from streamlit_sortables import sort_items
+            ordered_categories = sort_items(
+                categories,
+                direction="vertical",
+                key="bs_category_order",
+            )
+            st.caption("Kéo thả các mục để thay đổi thứ tự Category.")
+        except Exception:
+            ordered_categories = categories
+            st.caption("Không tải được chức năng kéo thả; dùng thứ tự mặc định.")
+
+    with filter_col:
+        st.markdown("**Filter Category (empty = All)**")
+        selected_categories = st.multiselect(
+            " ",
+            options=ordered_categories,
+            default=[],
+            key="bs_cate_filter",
+            label_visibility="collapsed",
+            placeholder="Chọn Category cần hiển thị",
+        )
+
     visible_sales = sales.copy() if not selected_categories else sales[sales["Cate"].isin(selected_categories)].copy()
+    category_order = {category: index for index, category in enumerate(ordered_categories)}
+    visible_sales["_category_order"] = visible_sales["Cate"].map(category_order)
+    visible_sales = visible_sales.sort_values(
+        ["_category_order", "Total Qty"], ascending=[True, False]
+    ).drop(columns="_category_order")
     st.metric("Styles", f"{visible_sales['Style Code'].nunique():,}")
     st.dataframe(visible_sales, use_container_width=True, hide_index=True)
     st.download_button(
