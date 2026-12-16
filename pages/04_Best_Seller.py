@@ -170,7 +170,7 @@ if "best_seller_sales" in st.session_state:
 st.divider()
 with st.expander("Output 3 – Best Seller CK report", expanded=False):
     st.caption("Tạo workbook theo template Bag / Shoes / Slg / Overall. Sales được quy đổi từ VND sang SGD.")
-    create_template = st.checkbox("Generate Best Seller CK template", value=True, key="bs_create_template")
+    create_template = st.checkbox("Tạo file Best Seller CK", value=False, key="bs_create_template")
     if create_template:
         onsite_file = st.file_uploader("Onsite Schedule CK", type=["xlsx", "xls"], key="bs_onsite")
         config_dir = Path(__file__).resolve().parents[1] / "config"
@@ -193,7 +193,7 @@ with st.expander("Output 3 – Best Seller CK report", expanded=False):
             st.warning("Missing config/BEST SELLER CK.xlsx")
         setting1, setting2 = st.columns(2)
         with setting1: fx_rate = st.number_input("VND per SGD", min_value=1, value=19600, step=100, key="bs_fx")
-        with setting2: output_top_n = st.number_input("Top rows per sheet (0 = all)", min_value=0, value=5, step=1, key="bs_output_topn")
+        with setting2: output_top_n = st.number_input("Top rows per sheet (0 = all)", min_value=0, value=10, step=1, key="bs_output_topn")
         base_url = st.text_input("Standard image base URL", value="https://www.charleskeith.vn/dw/image/v2/BCWJ_PRD/on/demandware.static/-/Sites-vn-products/default/images/hi-res/20", key="bs_image_base_url")
         colour_df = None
         if colour_source is not None:
