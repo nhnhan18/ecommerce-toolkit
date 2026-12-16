@@ -375,7 +375,7 @@ def _template_special_cases(ws):
 
 
 def generate_best_seller_workbook(template_file, output_df, top_n=10, fx_rate=19600,
-                                  base_url="https://www.charleskeith.vn/dw/image/v2/BCWJ_PRD/on/demandware.static/-/Sites-vn-products/default/images/hi-res/20"):
+                                  base_url="https://www.charleskeith.vn/dw/image/v2/BCWJ_PRD/on/demandware.static/-/Sites-vn-products/default/dwab8c736f/images/hi-res/"):
     """Tạo workbook 4 sheet; một dòng mỗi Article, màu và ảnh theo cùng thứ tự."""
     from copy import copy
     from openpyxl import load_workbook
@@ -459,7 +459,14 @@ def generate_best_seller_workbook(template_file, output_df, top_n=10, fx_rate=19
                 image_url = special.get(key, "")
                 if not image_url and launch and color_item.get("code"):
                     # URL chuẩn được dùng làm fallback; SpecialCases luôn được ưu tiên.
-                    image_url = f"{base_url}{launch[-2:]}-{launch[:2]}-{article}-{color_item['code']}-1.jpg"
+                    launch_text = launch.strip().upper()
+                    launch_match = re.fullmatch(r"L(\d)(\d{2})", launch_text)
+                    if launch_match:
+                        launch_code = f"L{launch_match.group(1)}"
+                        launch_year = str(2000 + int(launch_match.group(2)))
+                        image_url = f"{base_url}{launch_year}-{launch_code}-{article}-{color_item['code']}-1.jpg"
+                    else:
+                        image_url = ""
                 if not image_url:
                     continue
                 cell = ws.cell(r, image_columns[image_index])
