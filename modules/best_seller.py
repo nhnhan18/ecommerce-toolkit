@@ -399,7 +399,7 @@ def generate_best_seller_workbook(template_file, output_df, top_n=10, fx_rate=19
 
     thin_grey = Side(style="thin", color="B7B7B7")
     full_border = Border(left=thin_grey, right=thin_grey, top=thin_grey, bottom=thin_grey)
-    image_columns = list(range(4, 11))  # D:J, giữ thứ tự tương ứng với Color ở cột M.
+    image_columns = list(range(4, 12))  # D:K, giữ thứ tự tương ứng với Color ở cột M.
 
     for sheet_name, frame in frames.items():
         ws = wb[sheet_name]
