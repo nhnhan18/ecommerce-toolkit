@@ -667,6 +667,11 @@ def expand_skus(input_values, mode, master_df):
                 representatives["SKU_VG"].str.casefold() == value.casefold()
             ]
 
+        # Direct VG SKU input must resolve to exactly one VP SKU.
+        # Keep the smallest available numeric size (already sorted above).
+        if mode != "Style Code" and not matched.empty:
+            matched = matched.head(1)
+
         if matched.empty:
             input_status_rows.append({
                 "Input": value,
