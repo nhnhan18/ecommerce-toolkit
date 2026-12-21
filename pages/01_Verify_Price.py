@@ -620,89 +620,69 @@ def parse_sku_list(text):
 
 
 def expand_skus(input_values, mode, master_df):
-    """Expand Style Code or VG SKU to online VP SKUs for the selected brand."""
+    """Map each VG SKU to one online VP SKU (smallest numeric size)."""
 
     master = master_df.copy()
 
-    master["SKU"] = (
-        master["SKU"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-    )
+    for col in ["SKU", "SKU_VG", "isOnlineProduct"]:
+        master[col] = master[col].fillna("").astype(str).str.strip()
 
-    master["SKU_VG"] = (
-        master["SKU_VG"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-    )
+    online = master[master["isOnlineProduct"].str.lower().eq("online")].copy()
+    online = online[online["SKU"].ne("")]
 
-    master["isOnlineProduct"] = (
-        master["isOnlineProduct"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.lower()
-    )
-
-    online = master[
-        master["isOnlineProduct"].eq("online")
-    ].copy()
-
-    online = online[
-        online["SKU"].ne("")
-    ]
-
-    # Style Code is the first segment before the colour separator.
     online["_Style Code"] = online["SKU_VG"].where(
-        online["SKU_VG"].ne(""),
-        online["SKU"],
+        online["SKU_VG"].ne(""), online["SKU"]
     ).str.split("_", n=1).str[0]
+
+    # Extract numeric size from the end of VP SKU, before optional -VN suffix.
+    size_text = online["SKU"].str.replace(r"-VN$", "", regex=True).str.extract(
+        r"(?:-|_)(\d+(?:\.\d+)?)$"
+    )[0]
+    online["_Size"] = pd.to_numeric(size_text, errors="coerce")
+    online["_Master Order"] = range(len(online))
+
+    # One representative VP SKU per VG SKU. Prefer the smallest numeric size;
+    # when size is not numeric/missing, retain the original Master File order.
+    online = online.sort_values(
+        ["_Size", "_Master Order"],
+        ascending=[True, True],
+        na_position="last",
+        kind="stable",
+    )
+    representatives = online.drop_duplicates(subset=["SKU_VG"], keep="first")
 
     expanded_rows = []
     input_status_rows = []
 
     for entered in input_values:
-
         value = entered.strip()
 
         if mode == "Style Code":
-
-            matched = online[
-                online["_Style Code"].str.casefold()
-                == value.casefold()
+            matched = representatives[
+                representatives["_Style Code"].str.casefold() == value.casefold()
             ]
-
         else:
-
-            matched = online[
-                online["SKU_VG"].str.casefold()
-                == value.casefold()
+            matched = representatives[
+                representatives["SKU_VG"].str.casefold() == value.casefold()
             ]
 
         if matched.empty:
-
             input_status_rows.append({
                 "Input": value,
                 "Input Type": mode,
                 "Mapping Status": "Not Found",
                 "VP SKU Count": 0,
             })
-
             continue
 
         input_status_rows.append({
             "Input": value,
             "Input Type": mode,
             "Mapping Status": "Mapped",
-            "VP SKU Count": int(
-                matched["SKU"].nunique()
-            ),
+            "VP SKU Count": int(matched["SKU"].nunique()),
         })
 
         for _, row in matched.iterrows():
-
             expanded_rows.append({
                 "Input": value,
                 "Input Type": mode,
@@ -711,38 +691,16 @@ def expand_skus(input_values, mode, master_df):
                 "SKU": row["SKU"],
             })
 
-    expanded_df = pd.DataFrame(
-        expanded_rows,
-        columns=[
-            "Input",
-            "Input Type",
-            "Style Code",
-            "VG SKU",
-            "SKU",
-        ],
-    )
-
+    expanded_df = pd.DataFrame(expanded_rows, columns=[
+        "Input", "Input Type", "Style Code", "VG SKU", "SKU"
+    ])
     if not expanded_df.empty:
-
-        # A VP SKU should only be scraped once,
-        # even if inputs overlap.
-        expanded_df = expanded_df.drop_duplicates(
-            subset=["SKU"],
-            keep="first"
-        )
-
+        expanded_df = expanded_df.drop_duplicates(subset=["VG SKU"], keep="first")
         expanded_df = expanded_df.reset_index(drop=True)
 
-    status_df = pd.DataFrame(
-        input_status_rows,
-        columns=[
-            "Input",
-            "Input Type",
-            "Mapping Status",
-            "VP SKU Count",
-        ],
-    )
-
+    status_df = pd.DataFrame(input_status_rows, columns=[
+        "Input", "Input Type", "Mapping Status", "VP SKU Count"
+    ])
     return expanded_df, status_df
 
 
