@@ -678,7 +678,7 @@ def expand_skus(input_values, mode, master_df):
 
         # For a VG SKU input this is always 1. For Style Code, count is
         # the number of distinct VG SKUs represented by that style.
-        vp_count = int(matched["SKU"].nunique())
+        vp_count = 1 if mode != "Style Code" else int(matched["SKU"].nunique())
         input_status_rows.append({
             "Input": value,
             "Input Type": mode,
