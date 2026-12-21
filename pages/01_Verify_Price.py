@@ -620,7 +620,7 @@ def parse_sku_list(text):
 
 
 def expand_skus(input_values, mode, master_df):
-    """Expand Style Code to online VP SKUs; map each VG SKU to one VP SKU."""
+    """Style Code -> all VG SKUs; each VG SKU -> one representative online VP SKU."""
 
     master = master_df.copy()
 
@@ -632,10 +632,28 @@ def expand_skus(input_values, mode, master_df):
         & master["SKU"].ne("")
     ].copy()
 
-    online["_Style Code"] = online["SKU_VG"].where(
+    # Group VP SKUs by VG SKU. Each VG SKU must contribute only one VP SKU.
+    online["_VG Key"] = online["SKU_VG"].where(
         online["SKU_VG"].ne(""),
         online["SKU"],
-    ).str.split("_", n=1).str[0]
+    ).str.strip()
+
+    online["_Style Code"] = online["_VG Key"].str.split("_", n=1).str[0]
+
+    # Prefer the smallest numeric size; if size is unavailable, keep the
+    # first matching VP SKU in Master File order.
+    size_text = online["SKU"].str.replace(r"-VN$", "", regex=True).str.extract(
+        r"(?:-|_)(\d+(?:\.\d+)?)$"
+    )[0]
+    online["_Size"] = pd.to_numeric(size_text, errors="coerce")
+    online["_Order"] = range(len(online))
+    online = online.sort_values(
+        ["_VG Key", "_Size", "_Order"],
+        ascending=[True, True, True],
+        na_position="last",
+        kind="stable",
+    )
+    one_vp_per_vg = online.drop_duplicates(subset=["_VG Key"], keep="first")
 
     expanded_rows = []
     input_status_rows = []
@@ -644,15 +662,15 @@ def expand_skus(input_values, mode, master_df):
         value = entered.strip()
 
         if mode == "Style Code":
-            # Accept a plain style code or a colour SKU ending in -VN.
+            # Accept a plain Style Code or a colour SKU pasted by mistake.
             style_value = value.removesuffix("-VN").split("_", 1)[0].strip()
-            matched = online[
-                online["_Style Code"].str.casefold() == style_value.casefold()
+            matched = one_vp_per_vg[
+                one_vp_per_vg["_Style Code"].str.casefold() == style_value.casefold()
             ].copy()
         else:
-            # Exact VG SKU: keep only the first matching online VP SKU.
-            matched = online[
-                online["SKU_VG"].str.casefold() == value.casefold()
+            # Match one exact VG SKU and return its one representative VP SKU.
+            matched = one_vp_per_vg[
+                one_vp_per_vg["_VG Key"].str.casefold() == value.casefold()
             ].head(1).copy()
 
         if matched.empty:
@@ -664,7 +682,9 @@ def expand_skus(input_values, mode, master_df):
             })
             continue
 
-        vp_count = 1 if mode == "VG SKU" else int(matched["SKU"].nunique())
+        # Both modes now count the returned VP SKU rows:
+        # Style Code = number of VG SKUs under the style; VG SKU = exactly 1.
+        vp_count = int(matched["SKU"].nunique())
         input_status_rows.append({
             "Input": value,
             "Input Type": mode,
@@ -688,7 +708,7 @@ def expand_skus(input_values, mode, master_df):
 
     if not expanded_df.empty:
         expanded_df = expanded_df.drop_duplicates(
-            subset=["SKU"],
+            subset=["VG SKU"],
             keep="first",
         ).reset_index(drop=True)
 
