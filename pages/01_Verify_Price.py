@@ -659,8 +659,11 @@ def expand_skus(input_values, mode, master_df):
         value = entered.strip()
 
         if mode == "Style Code":
+            # Accept both a plain style code and a colour SKU such as CK1-60030118_CHALK-VN.
+            style_value = value.removesuffix("-VN").split("_", 1)[0].strip()
             matched = representatives[
-                representatives["_Style Code"].str.casefold() == value.casefold()
+                representatives["_Style Code"].str.casefold() == style_value.casefold()
+            ]
             ]
         else:
             matched = representatives[
