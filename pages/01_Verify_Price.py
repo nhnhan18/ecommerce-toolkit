@@ -639,6 +639,7 @@ def expand_skus(input_values, mode, master_df):
         r"(?:-|_)(\d+(?:\.\d+)?)$"
     )[0]
     online["_Size"] = pd.to_numeric(size_text, errors="coerce")
+    online["_VG Key"] = online["SKU_VG"].where(online["SKU_VG"].ne(""), online["SKU"])
     online["_Master Order"] = range(len(online))
 
     # One representative VP SKU per VG SKU. Prefer the smallest numeric size;
@@ -649,7 +650,7 @@ def expand_skus(input_values, mode, master_df):
         na_position="last",
         kind="stable",
     )
-    representatives = online.drop_duplicates(subset=["SKU_VG"], keep="first")
+    representatives = online.drop_duplicates(subset=["_VG Key"], keep="first")
 
     expanded_rows = []
     input_status_rows = []
@@ -695,7 +696,7 @@ def expand_skus(input_values, mode, master_df):
         "Input", "Input Type", "Style Code", "VG SKU", "SKU"
     ])
     if not expanded_df.empty:
-        expanded_df = expanded_df.drop_duplicates(subset=["VG SKU"], keep="first")
+        expanded_df = expanded_df.drop_duplicates(subset=["SKU"], keep="first")
         expanded_df = expanded_df.reset_index(drop=True)
 
     status_df = pd.DataFrame(input_status_rows, columns=[
