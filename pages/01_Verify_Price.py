@@ -620,41 +620,18 @@ def parse_sku_list(text):
 
 
 def expand_skus(input_values, mode, master_df):
-    """Expand Style Code or VG SKU to online VP SKUs for the selected brand."""
+    """Expand Style Code to online VP SKUs; map each VG SKU to one VP SKU."""
 
     master = master_df.copy()
 
-    master["SKU"] = (
-        master["SKU"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-    )
-
-    master["SKU_VG"] = (
-        master["SKU_VG"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-    )
-
-    master["isOnlineProduct"] = (
-        master["isOnlineProduct"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.lower()
-    )
+    for col in ["SKU", "SKU_VG", "isOnlineProduct"]:
+        master[col] = master[col].fillna("").astype(str).str.strip()
 
     online = master[
-        master["isOnlineProduct"].eq("online")
+        master["isOnlineProduct"].str.casefold().eq("online")
+        & master["SKU"].ne("")
     ].copy()
 
-    online = online[
-        online["SKU"].ne("")
-    ]
-
-    # Style Code is the first segment before the colour separator.
     online["_Style Code"] = online["SKU_VG"].where(
         online["SKU_VG"].ne(""),
         online["SKU"],
@@ -664,45 +641,38 @@ def expand_skus(input_values, mode, master_df):
     input_status_rows = []
 
     for entered in input_values:
-
         value = entered.strip()
 
         if mode == "Style Code":
-
+            # Accept a plain style code or a colour SKU ending in -VN.
+            style_value = value.removesuffix("-VN").split("_", 1)[0].strip()
             matched = online[
-                online["_Style Code"].str.casefold()
-                == value.casefold()
-            ]
-
+                online["_Style Code"].str.casefold() == style_value.casefold()
+            ].copy()
         else:
-
+            # Exact VG SKU: keep only the first matching online VP SKU.
             matched = online[
-                online["SKU_VG"].str.casefold()
-                == value.casefold()
-            ]
+                online["SKU_VG"].str.casefold() == value.casefold()
+            ].head(1).copy()
 
         if matched.empty:
-
             input_status_rows.append({
                 "Input": value,
                 "Input Type": mode,
                 "Mapping Status": "Not Found",
                 "VP SKU Count": 0,
             })
-
             continue
 
+        vp_count = 1 if mode == "VG SKU" else int(matched["SKU"].nunique())
         input_status_rows.append({
             "Input": value,
             "Input Type": mode,
             "Mapping Status": "Mapped",
-            "VP SKU Count": int(
-                matched["SKU"].nunique()
-            ),
+            "VP SKU Count": vp_count,
         })
 
         for _, row in matched.iterrows():
-
             expanded_rows.append({
                 "Input": value,
                 "Input Type": mode,
@@ -713,37 +683,22 @@ def expand_skus(input_values, mode, master_df):
 
     expanded_df = pd.DataFrame(
         expanded_rows,
-        columns=[
-            "Input",
-            "Input Type",
-            "Style Code",
-            "VG SKU",
-            "SKU",
-        ],
+        columns=["Input", "Input Type", "Style Code", "VG SKU", "SKU"],
     )
 
     if not expanded_df.empty:
-
-        # A VP SKU should only be scraped once,
-        # even if inputs overlap.
         expanded_df = expanded_df.drop_duplicates(
             subset=["SKU"],
-            keep="first"
-        )
-
-        expanded_df = expanded_df.reset_index(drop=True)
+            keep="first",
+        ).reset_index(drop=True)
 
     status_df = pd.DataFrame(
         input_status_rows,
-        columns=[
-            "Input",
-            "Input Type",
-            "Mapping Status",
-            "VP SKU Count",
-        ],
+        columns=["Input", "Input Type", "Mapping Status", "VP SKU Count"],
     )
 
     return expanded_df, status_df
+
 
 
 # ==========================================
