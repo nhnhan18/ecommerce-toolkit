@@ -39,4 +39,5 @@ from modules.ui import apply_dashboard_style\nimport base64\nimport hashlib\nimp
         with col3:
             status_metric("ERROR", error_value, "#D69E00")
 
-        \n        st.subheader("Verification Results")\n\n        brand_code = BRANDS.get(\n            result_brand,\n            {}\n        ).get("code", "CK")\n\n        render_result_actions(\n            result_df,\n            "copy-verification-results",\n            result_environment,\n            brand_code,\n        )\n\n        st.dataframe(\n            result_df,\n            use_container_width=True,\n            hide_index=True\n        )\n
+        
+        st.subheader("Verification Results")\n\n        brand_code = BRANDS.get(\n            result_brand,\n            {}\n        ).get("code", "CK")\n\n        render_result_actions(\n            result_df,\n            "copy-verification-results",\n            result_environment,\n            brand_code,\n        )\n\n        st.dataframe(\n            result_df,\n            use_container_width=True,\n            hide_index=True\n        )\n
